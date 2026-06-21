@@ -18,17 +18,11 @@ This Standard EULA is concluded between You and the Developer with respect to th
 
 "JetBrains Product" means any software program or service made available by JetBrains.
 
-“Paid Plugin” means a Plugin that is offered for a fee (can be either a one-time license fee or a recurring subscription fee).
-
 "Plugin" means any plugin, extension, application, widget, or other software program designed to work with JetBrains Products that the Developer makes available under this Standard EULA.
 
 "Plugin Users" means users that are able to access and use the Plugin concurrently.
 
 “Plugin Version” means a release, update, or upgrade of a particular Plugin that is not identified by the Developer as being made for the purpose of fixing software bugs.
-
-“Subscription” means Your right to use a Paid Plugin during the Subscription Period.
-
-“Subscription Period” means the Subscription period described in Your Confirmation.
 
 "You" means an individual or an entity concluding this Standard EULA.
 
@@ -44,11 +38,7 @@ make backup copies of the Plugin for archival purposes.
 
 2.2. Restrictions. You may not modify, reverse-engineer, decompile, or disassemble the Plugin in whole or in part, or create any derivative works from the Plugin, or sublicense any rights to the Plugin, unless otherwise expressly authorized in writing by the Developer.
 
-2.3. Duration of License. The license granted under this Standard EULA can be provided as:
-
-perpetual in case of Free Plugins or Paid Plugins for which You are charged a one-time license fee, and
-
-time-limited for the duration of your Subscription Period, in case of Paid Plugins for which You pay an annual or monthly Subscription fee.
+2.3. Duration of License. The license granted under this Standard EULA is provided as perpetual.
 
 3. Intellectual Property
 
