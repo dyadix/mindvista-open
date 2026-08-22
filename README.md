@@ -59,5 +59,5 @@ Detailed guides are available in the `doc/` directory:
 ## 🔗 Links
 
 - [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/32397-mindvista/edit)
-- [GitHub Discussions](https://github.com/dyadix/mindvista/discussions)
+- [GitHub Discussions](https://github.com/dyadix/mindvista-open/discussions)
 - [Issue Tracker](https://github.com/dyadix/mindvista/issues)
