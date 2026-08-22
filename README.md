@@ -37,6 +37,17 @@ reality. It’s the visual missing link in your development workflow.
 4. **Leverage AI:** Right-click any node and select **Resolve with AI** (or press `Ctrl+R`) to let an AI agent
    handle the implementation.
 
+## 💬 Community & Feedback
+
+**GitHub Discussions** is a primary channel for feedback, questions, and feature ideas. It's the best place to:
+
+- Ask questions about how to use MindVista.
+- Share your mind maps and workflows.
+- Suggest new features or improvements.
+- Connect with other users.
+
+👉 **[Join the MindVista Discussions](https://github.com/dyadix/mindvista-open/discussions)**
+
 ## 📚 Documentation
 
 Detailed guides are available in the `doc/` directory:
@@ -48,4 +59,5 @@ Detailed guides are available in the `doc/` directory:
 ## 🔗 Links
 
 - [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/32397-mindvista/edit)
+- [GitHub Discussions](https://github.com/dyadix/mindvista/discussions)
 - [Issue Tracker](https://github.com/dyadix/mindvista/issues)
