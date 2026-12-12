@@ -28,8 +28,12 @@ pub struct Palette {
     pub lcd_background_top: &'static str,
     pub lcd_background_bottom: &'static str,
     pub lcd_border: &'static str,
+    pub lcd_bevel_top: &'static str,
+    pub lcd_bevel_bottom: &'static str,
+    pub lcd_recess_shadow: &'static str,
     pub lcd_inner_highlight: &'static str,
     pub lcd_digits: &'static str,
+    pub lcd_expression_digits: &'static str,
     pub lcd_operator: &'static str,
     pub lcd_error: &'static str,
     pub accent_orange: &'static str,
@@ -51,8 +55,12 @@ pub const DEFAULT_PALETTE: Palette = Palette {
     lcd_background_top: "#143E4D",
     lcd_background_bottom: "#0D2D39",
     lcd_border: "#091D25",
+    lcd_bevel_top: "#14171A",
+    lcd_bevel_bottom: "#383D44",
+    lcd_recess_shadow: "#051217B8",
     lcd_inner_highlight: "#1B4E5F",
     lcd_digits: "#9EE7F5",
+    lcd_expression_digits: "#78C8DA",
     lcd_operator: "#4D8796",
     lcd_error: "#FF9F5A",
     accent_orange: "#F57C1F",
@@ -119,6 +127,20 @@ pub struct ButtonStateMetrics {
     pub shadow_offset_y_px: f32,
     pub press_offset_y_px: f32,
 }
+
+/// Recessed LCD geometry & dot-matrix overflow scaling metrics shared between Rust and Slint.
+pub const LCD_HEIGHT_PX: f32 = 88.0;
+pub const LCD_BORDER_RADIUS_PX: f32 = 10.0;
+pub const LCD_PADDING_X_PX: f32 = 16.0;
+pub const LCD_PADDING_Y_PX: f32 = 10.0;
+pub const LCD_FONT_SIZE_LG_PX: f32 = 34.0;
+pub const LCD_FONT_SIZE_MD_PX: f32 = 26.0;
+pub const LCD_FONT_SIZE_SM_PX: f32 = 20.0;
+pub const LCD_FONT_SIZE_INLINE_MIN_PX: f32 = 17.0;
+pub const LCD_FONT_SIZE_EXPR_PX: f32 = 16.0;
+pub const LCD_FONT_SIZE_MIN_PX: f32 = 12.0;
+pub const LCD_TOKEN_SPACING_RATIO: f32 = 0.34;
+pub const LCD_FIT_SAFETY_MARGIN: f32 = 0.98;
 
 /// Circular button geometry metrics shared between Rust and Slint.
 pub const BUTTON_DIAMETER_PX: f32 = 64.0;
@@ -345,8 +367,12 @@ mod tests {
             DEFAULT_PALETTE.lcd_background_top,
             DEFAULT_PALETTE.lcd_background_bottom,
             DEFAULT_PALETTE.lcd_border,
+            DEFAULT_PALETTE.lcd_bevel_top,
+            DEFAULT_PALETTE.lcd_bevel_bottom,
+            DEFAULT_PALETTE.lcd_recess_shadow,
             DEFAULT_PALETTE.lcd_inner_highlight,
             DEFAULT_PALETTE.lcd_digits,
+            DEFAULT_PALETTE.lcd_expression_digits,
             DEFAULT_PALETTE.lcd_operator,
             DEFAULT_PALETTE.lcd_error,
             DEFAULT_PALETTE.accent_orange,
@@ -376,8 +402,10 @@ mod tests {
             DEFAULT_PALETTE.accent_orange
         );
 
-        // Muted operators should be noticeably dimmer than active cyan LCD digits.
-        assert!(luminance(DEFAULT_PALETTE.lcd_operator) < luminance(DEFAULT_PALETTE.lcd_digits));
+        // Muted operators should be noticeably dimmer than active cyan LCD digits,
+        // with secondary expression digits sitting cleanly in between.
+        assert!(luminance(DEFAULT_PALETTE.lcd_operator) < luminance(DEFAULT_PALETTE.lcd_expression_digits));
+        assert!(luminance(DEFAULT_PALETTE.lcd_expression_digits) < luminance(DEFAULT_PALETTE.lcd_digits));
     }
 
     #[test]
@@ -506,5 +534,12 @@ mod tests {
             .expect("ui/components/calc_button.slint");
         assert!(button_slint.contains("pressed when"));
         assert!(button_slint.contains("hover when"));
+
+        let lcd_slint = fs::read_to_string(manifest_dir.join("ui/components/lcd_display.slint"))
+            .expect("ui/components/lcd_display.slint");
+        assert!(lcd_slint.contains("Theme.lcd-font-family"));
+        assert!(lcd_slint.contains("Theme.lcd-token-color"));
+        assert!(lcd_slint.contains("Theme.lcd-recess-shadow"));
+        assert!(lcd_slint.contains("raw-fit-font-size"));
     }
 }

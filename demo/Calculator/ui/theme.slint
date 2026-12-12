@@ -2,6 +2,19 @@
 
 import "../assets/fonts/Calc01DotMatrix.ttf";
 
+/// Visual role of a styled token rendered inside the dot-matrix LCD display.
+export enum LcdTokenKind {
+    number,
+    operator,
+    error,
+}
+
+/// Single token displayed inside the recessed dot-matrix LCD.
+export struct LcdToken {
+    kind: LcdTokenKind,
+    text: string,
+}
+
 /// Visual role of a circular calculator button.
 export enum ButtonVariant {
     digit,
@@ -38,8 +51,12 @@ export global Theme {
     out property <color> lcd-background-top: #143E4D;
     out property <color> lcd-background-bottom: #0D2D39;
     out property <color> lcd-border: #091D25;
+    out property <color> lcd-bevel-top: #14171A;
+    out property <color> lcd-bevel-bottom: #383D44;
+    out property <color> lcd-recess-shadow: #051217B8;
     out property <color> lcd-inner-highlight: #1B4E5F;
     out property <color> lcd-digits: #9EE7F5;
+    out property <color> lcd-expression-digits: #78C8DA;
     out property <color> lcd-operator: #4D8796;
     out property <color> lcd-error: #FF9F5A;
 
@@ -56,9 +73,20 @@ export global Theme {
     out property <length> lcd-font-size-lg: 34px;
     out property <length> lcd-font-size-md: 26px;
     out property <length> lcd-font-size-sm: 20px;
+    out property <length> lcd-font-size-inline-min: 17px;
+    out property <length> lcd-font-size-expr: 16px;
+    out property <length> lcd-font-size-min: 12px;
     out property <length> button-font-size: 24px;
     out property <length> button-font-size-compact: 21px;
     out property <length> model-label-font-size: 11px;
+
+    // Recessed LCD geometry & overflow scaling tokens
+    out property <length> lcd-height: 88px;
+    out property <length> lcd-border-radius: 10px;
+    out property <length> lcd-padding-x: 16px;
+    out property <length> lcd-padding-y: 10px;
+    out property <float> lcd-token-spacing-ratio: 0.34;
+    out property <float> lcd-fit-safety-margin: 0.98;
 
     // Circular button geometry & tactile motion tokens
     out property <length> button-size: 64px;
@@ -160,6 +188,16 @@ export global Theme {
             shadow: #00000033,
         },
     };
+
+    public pure function lcd-token-color(kind: LcdTokenKind, secondary: bool) -> color {
+        if (kind == LcdTokenKind.operator) {
+            return root.lcd-operator;
+        }
+        if (kind == LcdTokenKind.error) {
+            return root.lcd-error;
+        }
+        return secondary ? root.lcd-expression-digits : root.lcd-digits;
+    }
 
     public pure function button-palette(variant: ButtonVariant) -> ButtonVariantTheme {
         if (variant == ButtonVariant.accent) {

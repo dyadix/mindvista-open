@@ -1,11 +1,39 @@
-import { Theme, ButtonVariant, ButtonStatePalette, ButtonVariantTheme } from "theme.slint";
+import {
+    Theme,
+    ButtonVariant,
+    ButtonStatePalette,
+    ButtonVariantTheme,
+    LcdToken,
+    LcdTokenKind,
+} from "theme.slint";
 import { CalcButton } from "components/calc_button.slint";
+import { LcdDisplay } from "components/lcd_display.slint";
 
-export { Theme, ButtonVariant, ButtonStatePalette, ButtonVariantTheme }
+export {
+    Theme,
+    ButtonVariant,
+    ButtonStatePalette,
+    ButtonVariantTheme,
+    LcdToken,
+    LcdTokenKind,
+}
 
 export component MainWindow inherits Window {
     in property <string> window-title: "CALC-01 PRO";
     in property <string> display-text: "0";
+    in property <[LcdToken]> lcd-tokens: [
+        { kind: LcdTokenKind.number, text: "0" },
+    ];
+    in property <[LcdToken]> lcd-expression-tokens: [];
+    in property <string> lcd-expression-text: "";
+    in property <string> lcd-value-text: "0";
+    in property <bool> lcd-is-error: false;
+
+    out property <bool> lcd-is-stacked: lcd.is-stacked;
+    out property <length> lcd-active-font-size: lcd.active-font-size;
+    out property <length> lcd-inline-font-size: lcd.inline-font-size;
+    out property <length> lcd-stacked-expression-font-size: lcd.stacked-expression-font-size;
+    out property <length> lcd-stacked-value-font-size: lcd.stacked-value-font-size;
 
     title: root.window-title;
     preferred-width: 360px;
@@ -16,23 +44,13 @@ export component MainWindow inherits Window {
         padding: 20px;
         spacing: 16px;
 
-        Rectangle {
-            height: 88px;
-            border-radius: 8px;
-            background: Theme.lcd-background;
-            border-width: 1px;
-            border-color: Theme.lcd-border;
-
-            Text {
-                text: root.display-text;
-                color: Theme.lcd-digits;
-                font-family: Theme.lcd-font-family;
-                font-size: Theme.lcd-font-size-lg;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                x: 16px;
-                width: parent.width - 32px;
-            }
+        lcd := LcdDisplay {
+            tokens: root.lcd-tokens;
+            expression-tokens: root.lcd-expression-tokens;
+            expression-text: root.lcd-expression-text;
+            value-text: root.lcd-value-text;
+            full-text: root.display-text;
+            is-error: root.lcd-is-error;
         }
 
         // Theme preview of the four circular button variants (normal, hover, pressed).

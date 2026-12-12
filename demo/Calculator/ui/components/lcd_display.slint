@@ -1,0 +1,239 @@
+// Recessed dot-matrix LCD display widget for CALC-01 PRO.
+//
+// Renders inline expressions and results (e.g. `1,248 × 4 = 4,992`) using the
+// bundled dot-matrix typeface with bright cyan numbers, muted teal operators,
+// warm amber error styling, and dynamic overflow scaling (shrinking smoothly on
+// a single line and automatically switching to a two-line expression + result
+// layout for very long equations).
+
+import { Theme, LcdToken, LcdTokenKind } from "../theme.slint";
+
+export component LcdDisplay inherits Rectangle {
+    /// Styled tokens for the full inline LCD line (numbers, muted operators, or error).
+    in property <[LcdToken]> tokens: [
+        { kind: LcdTokenKind.number, text: "0" },
+    ];
+    /// Styled tokens for the expression prefix (used when overflow triggers two-line layout).
+    in property <[LcdToken]> expression-tokens: [];
+    /// Plain-text expression prefix matching `expression-tokens` (used for zero-cycle width measurement).
+    in property <string> expression-text: "";
+    /// Formatted primary numeric value or error label.
+    in property <string> value-text: "0";
+    /// Complete single-line text representation (used for accessibility).
+    in property <string> full-text: "0";
+    /// Whether the display is currently showing an error state (`Error`, `Overflow`).
+    in property <bool> is-error: false;
+
+    /// Read-only diagnostics exposed for layout verification and testing.
+    out property <bool> is-stacked: root.expression-tokens.length > 0
+        && !root.is-error
+        && root.raw-inline-font-size < Theme.lcd-font-size-inline-min;
+    out property <length> active-font-size: root.is-stacked
+        ? root.stacked-value-font-size
+        : root.inline-font-size;
+    out property <length> inline-font-size: clamp(
+        root.raw-inline-font-size,
+        Theme.lcd-font-size-min,
+        Theme.lcd-font-size-lg,
+    );
+    out property <length> stacked-expression-font-size: clamp(
+        root.raw-fit-font-size(
+            Theme.lcd-font-size-expr,
+            measure-expr.preferred-width,
+            root.content-width,
+        ),
+        Theme.lcd-font-size-min,
+        Theme.lcd-font-size-expr,
+    );
+    out property <length> stacked-value-font-size: clamp(
+        root.raw-fit-font-size(
+            Theme.lcd-font-size-md,
+            measure-value.preferred-width,
+            root.content-width,
+        ),
+        Theme.lcd-font-size-min,
+        Theme.lcd-font-size-md,
+    );
+
+    private property <length> content-width: max(1px, bezel.width - 2 * Theme.lcd-padding-x);
+    private property <length> raw-inline-font-size: root.raw-fit-font-size(
+        Theme.lcd-font-size-lg,
+        measure-inline.preferred-width,
+        root.content-width,
+    );
+
+    pure function raw-fit-font-size(
+        base-size: length,
+        measured-width: length,
+        available-width: length,
+    ) -> length {
+        if (measured-width <= 0px || available-width <= 0px) {
+            return base-size;
+        }
+        if (measured-width <= available-width * Theme.lcd-fit-safety-margin) {
+            return base-size;
+        }
+        return base-size * ((available-width * Theme.lcd-fit-safety-margin) / measured-width);
+    }
+
+    height: Theme.lcd-height;
+    border-radius: Theme.lcd-border-radius;
+    // Outer recessed chassis lip: darker top recess transitioning to a subtle bottom catch-light.
+    background: @linear-gradient(180deg, Theme.lcd-bevel-top 0%, Theme.lcd-bevel-bottom 100%);
+
+    accessible-role: text;
+    accessible-label: "Calculator display";
+    accessible-value: root.full-text;
+    accessible-read-only: true;
+
+    bezel := Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: Theme.lcd-border-radius - 1px;
+        border-width: 1.5px;
+        border-color: Theme.lcd-border;
+        background: @linear-gradient(
+            180deg,
+            Theme.lcd-background-bottom 0%,
+            Theme.lcd-background 26%,
+            Theme.lcd-background-top 100%
+        );
+        clip: true;
+
+        // Top inner recess shadow cast by the chassis bezel onto the LCD glass.
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 10px;
+            background: @linear-gradient(180deg, Theme.lcd-recess-shadow 0%, #05121700 100%);
+        }
+
+        // Subtle left and right inner edge shading for recessed hardware depth.
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 6px;
+            height: parent.height;
+            background: @linear-gradient(90deg, #05121766 0%, #05121700 100%);
+        }
+
+        Rectangle {
+            x: parent.width - 6px;
+            y: 0px;
+            width: 6px;
+            height: parent.height;
+            background: @linear-gradient(270deg, #05121766 0%, #05121700 100%);
+        }
+
+        // Faint inner bottom specular rim inside the dark-teal glass.
+        Rectangle {
+            x: 2px;
+            y: parent.height - 2.5px;
+            width: parent.width - 4px;
+            height: 1px;
+            background: Theme.lcd-inner-highlight;
+            opacity: 0.45;
+        }
+
+        // Hidden fixed-size measurement probes (preventing font-size/width binding cycles).
+        measure-inline := Text {
+            visible: false;
+            text: root.full-text;
+            font-family: Theme.lcd-font-family;
+            font-size: Theme.lcd-font-size-lg;
+        }
+
+        measure-expr := Text {
+            visible: false;
+            text: root.expression-text;
+            font-family: Theme.lcd-font-family;
+            font-size: Theme.lcd-font-size-expr;
+        }
+
+        measure-value := Text {
+            visible: false;
+            text: root.value-text;
+            font-family: Theme.lcd-font-family;
+            font-size: Theme.lcd-font-size-md;
+        }
+
+        // Visible dot-matrix LCD viewport.
+        viewport := Rectangle {
+            x: Theme.lcd-padding-x;
+            y: Theme.lcd-padding-y;
+            width: max(1px, parent.width - 2 * Theme.lcd-padding-x);
+            height: max(1px, parent.height - 2 * Theme.lcd-padding-y);
+            clip: true;
+
+            if !root.is-stacked : HorizontalLayout {
+                width: self.preferred-width;
+                height: parent.height;
+                x: parent.width - self.width;
+                y: 0px;
+                spacing: root.inline-font-size * Theme.lcd-token-spacing-ratio;
+
+                for token in root.tokens : Text {
+                    text: token.text;
+                    color: Theme.lcd-token-color(token.kind, false);
+                    font-family: Theme.lcd-font-family;
+                    font-size: root.inline-font-size;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.is-stacked : Rectangle {
+                width: parent.width;
+                height: parent.height;
+
+                // Top expression row (muted operators, softened cyan operands).
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: 24px;
+                    clip: true;
+
+                    HorizontalLayout {
+                        width: self.preferred-width;
+                        height: parent.height;
+                        x: parent.width - self.width;
+                        y: 0px;
+                        spacing: root.stacked-expression-font-size * Theme.lcd-token-spacing-ratio;
+
+                        for token in root.expression-tokens : Text {
+                            text: token.text;
+                            color: Theme.lcd-token-color(token.kind, true);
+                            font-family: Theme.lcd-font-family;
+                            font-size: root.stacked-expression-font-size;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Bottom primary result/entry row in bright cyan dot-matrix digits.
+                Rectangle {
+                    x: 0px;
+                    y: 26px;
+                    width: parent.width;
+                    height: max(1px, parent.height - 26px);
+                    clip: true;
+
+                    Text {
+                        width: self.preferred-width;
+                        height: parent.height;
+                        x: parent.width - self.width;
+                        y: 0px;
+                        text: root.value-text;
+                        color: Theme.lcd-digits;
+                        font-family: Theme.lcd-font-family;
+                        font-size: root.stacked-value-font-size;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
