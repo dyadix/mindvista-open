@@ -1,0 +1,98 @@
+// Circular hardware-style button component for CALC-01 PRO
+// with explicit normal, hover, and pressed visual states.
+
+import { Theme, ButtonVariant, ButtonVariantTheme } from "../theme.slint";
+
+export component CalcButton inherits Rectangle {
+    in property <string> label: "";
+    in property <ButtonVariant> variant: ButtonVariant.digit;
+    in property <length> font-size: Theme.button-font-size;
+    in property <int> font-weight: 600;
+    in property <bool> enabled: true;
+    in property <bool> keyboard-pressed: false;
+
+    out property <bool> is-hovered: root.enabled && touch.has-hover;
+    out property <bool> is-pressed: root.enabled && (touch.pressed || root.keyboard-pressed);
+
+    callback clicked();
+
+    private property <ButtonVariantTheme> palette: Theme.button-palette(root.variant);
+
+    width: Theme.button-size;
+    height: Theme.button-size;
+    background: transparent;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    cap := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        border-radius: self.width / 2;
+        border-width: Theme.button-border-width;
+        background: root.palette.normal.background;
+        border-color: root.palette.normal.border;
+        drop-shadow-color: root.palette.normal.shadow;
+        drop-shadow-blur: Theme.button-shadow-blur-normal;
+        drop-shadow-offset-x: 0px;
+        drop-shadow-offset-y: Theme.button-shadow-y-normal;
+
+        animate background, border-color, drop-shadow-color, drop-shadow-blur, drop-shadow-offset-y, y {
+            duration: Theme.button-transition-duration;
+            easing: ease-out;
+        }
+
+        label-text := Text {
+            text: root.label;
+            color: root.palette.normal.foreground;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            width: 100%;
+            height: 100%;
+
+            animate color {
+                duration: Theme.button-transition-duration;
+                easing: ease-out;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    states [
+        pressed when root.is-pressed: {
+            cap.y: Theme.button-press-offset;
+            cap.background: root.palette.pressed.background;
+            cap.border-color: root.palette.pressed.border;
+            cap.drop-shadow-color: root.palette.pressed.shadow;
+            cap.drop-shadow-blur: Theme.button-shadow-blur-pressed;
+            cap.drop-shadow-offset-y: Theme.button-shadow-y-pressed;
+            label-text.color: root.palette.pressed.foreground;
+        }
+        hover when root.is-hovered: {
+            cap.y: 0px;
+            cap.background: root.palette.hover.background;
+            cap.border-color: root.palette.hover.border;
+            cap.drop-shadow-color: root.palette.hover.shadow;
+            cap.drop-shadow-blur: Theme.button-shadow-blur-hover;
+            cap.drop-shadow-offset-y: Theme.button-shadow-y-hover;
+            label-text.color: root.palette.hover.foreground;
+        }
+    ]
+}

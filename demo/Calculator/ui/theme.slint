@@ -1,12 +1,176 @@
-// CALC-01 PRO Slint theme tokens scaffold.
-// Full palette, typography, and button state tokens will be expanded in subsequent tasks.
+// CALC-01 PRO visual theme tokens, bundled dot-matrix font, and circular button state palettes.
+
+import "../assets/fonts/Calc01DotMatrix.ttf";
+
+/// Visual role of a circular calculator button.
+export enum ButtonVariant {
+    digit,
+    function,
+    operator,
+    accent,
+}
+
+/// Colors applied to a circular button in a specific interactive state.
+export struct ButtonStatePalette {
+    background: color,
+    border: color,
+    foreground: color,
+    shadow: color,
+}
+
+/// Complete state palette for a button variant across normal, hover, and pressed states.
+export struct ButtonVariantTheme {
+    normal: ButtonStatePalette,
+    hover: ButtonStatePalette,
+    pressed: ButtonStatePalette,
+}
 
 export global Theme {
+    // Chassis & framing palette
+    out property <color> window-backdrop: #1B1D20;
     out property <color> chassis: #24272B;
+    out property <color> chassis-border-outer: #50565D;
+    out property <color> chassis-border-inner: #1A1D20;
+    out property <color> model-label-color: #8A929A;
+
+    // Recessed LCD palette
     out property <color> lcd-background: #103542;
+    out property <color> lcd-background-top: #143E4D;
+    out property <color> lcd-background-bottom: #0D2D39;
+    out property <color> lcd-border: #091D25;
+    out property <color> lcd-inner-highlight: #1B4E5F;
     out property <color> lcd-digits: #9EE7F5;
+    out property <color> lcd-operator: #4D8796;
+    out property <color> lcd-error: #FF9F5A;
+
+    // Base button role colors
     out property <color> accent-orange: #F57C1F;
     out property <color> operator-teal: #16B5C0;
     out property <color> function-slate: #676F78;
     out property <color> digit-surface: #ECEEF0;
+    out property <color> digit-text: #23272C;
+    out property <color> light-text: #FFFFFF;
+
+    // Typography tokens
+    out property <string> lcd-font-family: "Calc01 Dot Matrix";
+    out property <length> lcd-font-size-lg: 34px;
+    out property <length> lcd-font-size-md: 26px;
+    out property <length> lcd-font-size-sm: 20px;
+    out property <length> button-font-size: 24px;
+    out property <length> button-font-size-compact: 21px;
+    out property <length> model-label-font-size: 11px;
+
+    // Circular button geometry & tactile motion tokens
+    out property <length> button-size: 64px;
+    out property <length> button-spacing: 14px;
+    out property <length> button-border-width: 1px;
+    out property <length> button-shadow-blur-normal: 6px;
+    out property <length> button-shadow-y-normal: 3px;
+    out property <length> button-shadow-blur-hover: 8px;
+    out property <length> button-shadow-y-hover: 4px;
+    out property <length> button-shadow-blur-pressed: 2px;
+    out property <length> button-shadow-y-pressed: 1px;
+    out property <length> button-press-offset: 1.5px;
+    out property <duration> button-transition-duration: 90ms;
+
+    // Off-white digit buttons (0-9, .)
+    out property <ButtonVariantTheme> digit-button: {
+        normal: {
+            background: #ECEEF0,
+            border: #FFFFFF66,
+            foreground: #23272C,
+            shadow: #00000059,
+        },
+        hover: {
+            background: #F6F7F9,
+            border: #FFFFFFA6,
+            foreground: #1A1D21,
+            shadow: #0000006E,
+        },
+        pressed: {
+            background: #D3D7DC,
+            border: #B4BBC366,
+            foreground: #1A1D21,
+            shadow: #00000033,
+        },
+    };
+
+    // Slate utility/function buttons (±, %, C)
+    out property <ButtonVariantTheme> function-button: {
+        normal: {
+            background: #676F78,
+            border: #9099A366,
+            foreground: #FFFFFF,
+            shadow: #00000059,
+        },
+        hover: {
+            background: #77808A,
+            border: #A5AEB88C,
+            foreground: #FFFFFF,
+            shadow: #0000006E,
+        },
+        pressed: {
+            background: #545B63,
+            border: #464C5380,
+            foreground: #E6E9EC,
+            shadow: #00000033,
+        },
+    };
+
+    // Teal arithmetic operator buttons (÷, ×, -, +)
+    out property <ButtonVariantTheme> operator-button: {
+        normal: {
+            background: #16B5C0,
+            border: #63DCE566,
+            foreground: #FFFFFF,
+            shadow: #00000059,
+        },
+        hover: {
+            background: #1ECAD6,
+            border: #85E8EF99,
+            foreground: #FFFFFF,
+            shadow: #0000006E,
+        },
+        pressed: {
+            background: #10939C,
+            border: #0D777F80,
+            foreground: #E8FAFB,
+            shadow: #00000033,
+        },
+    };
+
+    // Orange accent action buttons (AC, =)
+    out property <ButtonVariantTheme> accent-button: {
+        normal: {
+            background: #F57C1F,
+            border: #FFAF6E66,
+            foreground: #FFFFFF,
+            shadow: #00000059,
+        },
+        hover: {
+            background: #FF8E36,
+            border: #FFC28F99,
+            foreground: #FFFFFF,
+            shadow: #0000006E,
+        },
+        pressed: {
+            background: #D46412,
+            border: #A84E0D80,
+            foreground: #FFF1E6,
+            shadow: #00000033,
+        },
+    };
+
+    public pure function button-palette(variant: ButtonVariant) -> ButtonVariantTheme {
+        if (variant == ButtonVariant.accent) {
+            return root.accent-button;
+        }
+        if (variant == ButtonVariant.operator) {
+            return root.operator-button;
+        }
+        if (variant == ButtonVariant.function) {
+            return root.function-button;
+        }
+        return root.digit-button;
+    }
 }

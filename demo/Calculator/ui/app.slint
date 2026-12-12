@@ -1,4 +1,7 @@
-import { Theme } from "theme.slint";
+import { Theme, ButtonVariant, ButtonStatePalette, ButtonVariantTheme } from "theme.slint";
+import { CalcButton } from "components/calc_button.slint";
+
+export { Theme, ButtonVariant, ButtonStatePalette, ButtonVariantTheme }
 
 export component MainWindow inherits Window {
     in property <string> window-title: "CALC-01 PRO";
@@ -11,21 +14,52 @@ export component MainWindow inherits Window {
 
     VerticalLayout {
         padding: 20px;
-        spacing: 12px;
+        spacing: 16px;
 
         Rectangle {
             height: 88px;
             border-radius: 8px;
             background: Theme.lcd-background;
+            border-width: 1px;
+            border-color: Theme.lcd-border;
 
             Text {
                 text: root.display-text;
                 color: Theme.lcd-digits;
-                font-size: 32px;
+                font-family: Theme.lcd-font-family;
+                font-size: Theme.lcd-font-size-lg;
                 horizontal-alignment: right;
                 vertical-alignment: center;
                 x: 16px;
                 width: parent.width - 32px;
+            }
+        }
+
+        // Theme preview of the four circular button variants (normal, hover, pressed).
+        // The full 4x5 calculator keypad layout will be assembled in the UI layout task.
+        HorizontalLayout {
+            spacing: Theme.button-spacing;
+            alignment: center;
+
+            CalcButton {
+                label: "AC";
+                variant: ButtonVariant.accent;
+                font-size: Theme.button-font-size-compact;
+            }
+
+            CalcButton {
+                label: "±";
+                variant: ButtonVariant.function;
+            }
+
+            CalcButton {
+                label: "÷";
+                variant: ButtonVariant.operator;
+            }
+
+            CalcButton {
+                label: "7";
+                variant: ButtonVariant.digit;
             }
         }
     }
