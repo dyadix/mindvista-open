@@ -23,6 +23,31 @@ export enum ButtonVariant {
     accent,
 }
 
+/// Logical key identifiers for the 4x5 CALC-01 PRO circular button grid.
+export enum CalcKey {
+    none,
+    all-clear,
+    toggle-sign,
+    percent,
+    divide,
+    digit-7,
+    digit-8,
+    digit-9,
+    multiply,
+    digit-4,
+    digit-5,
+    digit-6,
+    subtract,
+    digit-1,
+    digit-2,
+    digit-3,
+    add,
+    digit-0,
+    decimal,
+    clear-entry,
+    equals,
+}
+
 /// Colors applied to a circular button in a specific interactive state.
 export struct ButtonStatePalette {
     background: color,
@@ -69,6 +94,7 @@ export global Theme {
     out property <color> light-text: #FFFFFF;
 
     // Typography tokens
+    out property <string> model-label: "CALC-01 PRO";
     out property <string> lcd-font-family: "Calc01 Dot Matrix";
     out property <length> lcd-font-size-lg: 34px;
     out property <length> lcd-font-size-md: 26px;
@@ -78,7 +104,9 @@ export global Theme {
     out property <length> lcd-font-size-min: 12px;
     out property <length> button-font-size: 24px;
     out property <length> button-font-size-compact: 21px;
+    out property <length> button-font-size-operator: 28px;
     out property <length> model-label-font-size: 11px;
+    out property <length> model-label-letter-spacing: 0.8px;
 
     // Recessed LCD geometry & overflow scaling tokens
     out property <length> lcd-height: 88px;
@@ -88,9 +116,19 @@ export global Theme {
     out property <float> lcd-token-spacing-ratio: 0.34;
     out property <float> lcd-fit-safety-margin: 0.98;
 
-    // Circular button geometry & tactile motion tokens
+    // Circular button & 4x5 keypad geometry tokens
+    out property <int> keypad-columns: 4;
+    out property <int> keypad-rows: 5;
     out property <length> button-size: 64px;
     out property <length> button-spacing: 14px;
+    out property <length> keypad-width: root.keypad-columns * root.button-size + (root.keypad-columns - 1) * root.button-spacing;
+    out property <length> keypad-height: root.keypad-rows * root.button-size + (root.keypad-rows - 1) * root.button-spacing;
+    out property <length> chassis-padding-x: 31px;
+    out property <length> chassis-padding-top: 40px;
+    out property <length> chassis-padding-bottom: 36px;
+    out property <length> lcd-to-label-spacing: 8px;
+    out property <length> label-to-keypad-spacing: 16px;
+    out property <length> model-label-row-height: 16px;
     out property <length> button-border-width: 1px;
     out property <length> button-shadow-blur-normal: 6px;
     out property <length> button-shadow-y-normal: 3px;

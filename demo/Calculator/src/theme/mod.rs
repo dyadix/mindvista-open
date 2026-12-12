@@ -142,9 +142,22 @@ pub const LCD_FONT_SIZE_MIN_PX: f32 = 12.0;
 pub const LCD_TOKEN_SPACING_RATIO: f32 = 0.34;
 pub const LCD_FIT_SAFETY_MARGIN: f32 = 0.98;
 
-/// Circular button geometry metrics shared between Rust and Slint.
+/// Circular button & 4x5 keypad layout geometry metrics shared between Rust and Slint.
+pub const KEYPAD_COLUMNS: usize = 4;
+pub const KEYPAD_ROWS: usize = 5;
 pub const BUTTON_DIAMETER_PX: f32 = 64.0;
 pub const BUTTON_SPACING_PX: f32 = 14.0;
+pub const BUTTON_FONT_SIZE_PX: f32 = 24.0;
+pub const BUTTON_FONT_SIZE_COMPACT_PX: f32 = 21.0;
+pub const BUTTON_FONT_SIZE_OPERATOR_PX: f32 = 28.0;
+pub const MODEL_LABEL_FONT_SIZE_PX: f32 = 11.0;
+pub const MODEL_LABEL_LETTER_SPACING_PX: f32 = 0.8;
+pub const MODEL_LABEL_ROW_HEIGHT_PX: f32 = 16.0;
+pub const CHASSIS_PADDING_X_PX: f32 = 31.0;
+pub const CHASSIS_PADDING_TOP_PX: f32 = 40.0;
+pub const CHASSIS_PADDING_BOTTOM_PX: f32 = 36.0;
+pub const LCD_TO_LABEL_SPACING_PX: f32 = 8.0;
+pub const LABEL_TO_KEYPAD_SPACING_PX: f32 = 16.0;
 pub const BUTTON_TRANSITION_MS: u32 = 90;
 
 /// Returns tactile elevation/offset metrics for a given button visual state.
@@ -541,5 +554,12 @@ mod tests {
         assert!(lcd_slint.contains("Theme.lcd-token-color"));
         assert!(lcd_slint.contains("Theme.lcd-recess-shadow"));
         assert!(lcd_slint.contains("raw-fit-font-size"));
+
+        let keypad_slint = fs::read_to_string(manifest_dir.join("ui/components/keypad.slint"))
+            .expect("ui/components/keypad.slint");
+        assert!(keypad_slint.contains("KeypadGrid"));
+        assert!(keypad_slint.contains("Theme.keypad-width"));
+        assert!(keypad_slint.contains("Theme.keypad-height"));
+        assert!(keypad_slint.contains("key-pressed"));
     }
 }

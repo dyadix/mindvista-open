@@ -1,0 +1,288 @@
+// 4x5 circular calculator keypad grid for CALC-01 PRO.
+//
+// Layout matches the reference design (`UI.png`):
+//   Row 0: AC  ±  %  ÷
+//   Row 1:  7  8  9  ×
+//   Row 2:  4  5  6  −
+//   Row 3:  1  2  3  +
+//   Row 4:  0  .  C  =
+
+import { Theme, ButtonVariant, CalcKey } from "../theme.slint";
+import { CalcButton } from "calc_button.slint";
+
+export component KeypadGrid inherits Rectangle {
+    /// Currently pressed hardware/keyboard key for synchronized visual depression.
+    in property <CalcKey> pressed-key: CalcKey.none;
+    /// Enables or disables all buttons in the grid.
+    in property <bool> buttons-enabled: true;
+
+    /// Read-only grid dimensions exposed for layout verification and testing.
+    out property <int> columns: Theme.keypad-columns;
+    out property <int> rows: Theme.keypad-rows;
+    out property <int> button-count: Theme.keypad-columns * Theme.keypad-rows;
+
+    /// Emitted when any circular button in the 4x5 grid is activated.
+    callback key-pressed(CalcKey);
+
+    width: Theme.keypad-width;
+    height: Theme.keypad-height;
+    background: transparent;
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding: 0px;
+        spacing: Theme.button-spacing;
+
+        // Row 0: AC, ±, %, ÷
+        HorizontalLayout {
+            padding: 0px;
+            spacing: Theme.button-spacing;
+
+            CalcButton {
+                label: "AC";
+                accessible-name: "All Clear";
+                variant: ButtonVariant.accent;
+                font-size: Theme.button-font-size-compact;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.all-clear;
+                clicked => {
+                    root.key-pressed(CalcKey.all-clear);
+                }
+            }
+
+            CalcButton {
+                label: "±";
+                accessible-name: "Toggle Sign";
+                variant: ButtonVariant.function;
+                font-size: Theme.button-font-size-operator;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.toggle-sign;
+                clicked => {
+                    root.key-pressed(CalcKey.toggle-sign);
+                }
+            }
+
+            CalcButton {
+                label: "%";
+                accessible-name: "Percent";
+                variant: ButtonVariant.function;
+                font-size: Theme.button-font-size;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.percent;
+                clicked => {
+                    root.key-pressed(CalcKey.percent);
+                }
+            }
+
+            CalcButton {
+                label: "÷";
+                accessible-name: "Divide";
+                variant: ButtonVariant.operator;
+                font-size: Theme.button-font-size-operator;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.divide;
+                clicked => {
+                    root.key-pressed(CalcKey.divide);
+                }
+            }
+        }
+
+        // Row 1: 7, 8, 9, ×
+        HorizontalLayout {
+            padding: 0px;
+            spacing: Theme.button-spacing;
+
+            CalcButton {
+                label: "7";
+                variant: ButtonVariant.digit;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.digit-7;
+                clicked => {
+                    root.key-pressed(CalcKey.digit-7);
+                }
+            }
+
+            CalcButton {
+                label: "8";
+                variant: ButtonVariant.digit;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.digit-8;
+                clicked => {
+                    root.key-pressed(CalcKey.digit-8);
+                }
+            }
+
+            CalcButton {
+                label: "9";
+                variant: ButtonVariant.digit;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.digit-9;
+                clicked => {
+                    root.key-pressed(CalcKey.digit-9);
+                }
+            }
+
+            CalcButton {
+                label: "×";
+                accessible-name: "Multiply";
+                variant: ButtonVariant.operator;
+                font-size: Theme.button-font-size-operator;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.multiply;
+                clicked => {
+                    root.key-pressed(CalcKey.multiply);
+                }
+            }
+        }
+
+        // Row 2: 4, 5, 6, −
+        HorizontalLayout {
+            padding: 0px;
+            spacing: Theme.button-spacing;
+
+            CalcButton {
+                label: "4";
+                variant: ButtonVariant.digit;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.digit-4;
+                clicked => {
+                    root.key-pressed(CalcKey.digit-4);
+                }
+            }
+
+            CalcButton {
+                label: "5";
+                variant: ButtonVariant.digit;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.digit-5;
+                clicked => {
+                    root.key-pressed(CalcKey.digit-5);
+                }
+            }
+
+            CalcButton {
+                label: "6";
+                variant: ButtonVariant.digit;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.digit-6;
+                clicked => {
+                    root.key-pressed(CalcKey.digit-6);
+                }
+            }
+
+            CalcButton {
+                label: "−";
+                accessible-name: "Subtract";
+                variant: ButtonVariant.operator;
+                font-size: Theme.button-font-size-operator;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.subtract;
+                clicked => {
+                    root.key-pressed(CalcKey.subtract);
+                }
+            }
+        }
+
+        // Row 3: 1, 2, 3, +
+        HorizontalLayout {
+            padding: 0px;
+            spacing: Theme.button-spacing;
+
+            CalcButton {
+                label: "1";
+                variant: ButtonVariant.digit;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.digit-1;
+                clicked => {
+                    root.key-pressed(CalcKey.digit-1);
+                }
+            }
+
+            CalcButton {
+                label: "2";
+                variant: ButtonVariant.digit;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.digit-2;
+                clicked => {
+                    root.key-pressed(CalcKey.digit-2);
+                }
+            }
+
+            CalcButton {
+                label: "3";
+                variant: ButtonVariant.digit;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.digit-3;
+                clicked => {
+                    root.key-pressed(CalcKey.digit-3);
+                }
+            }
+
+            CalcButton {
+                label: "+";
+                accessible-name: "Add";
+                variant: ButtonVariant.operator;
+                font-size: Theme.button-font-size-operator;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.add;
+                clicked => {
+                    root.key-pressed(CalcKey.add);
+                }
+            }
+        }
+
+        // Row 4: 0, ., C, =
+        HorizontalLayout {
+            padding: 0px;
+            spacing: Theme.button-spacing;
+
+            CalcButton {
+                label: "0";
+                variant: ButtonVariant.digit;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.digit-0;
+                clicked => {
+                    root.key-pressed(CalcKey.digit-0);
+                }
+            }
+
+            CalcButton {
+                label: ".";
+                accessible-name: "Decimal Point";
+                variant: ButtonVariant.digit;
+                font-size: Theme.button-font-size-operator;
+                font-weight: 700;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.decimal;
+                clicked => {
+                    root.key-pressed(CalcKey.decimal);
+                }
+            }
+
+            CalcButton {
+                label: "C";
+                accessible-name: "Clear Entry";
+                variant: ButtonVariant.function;
+                font-size: Theme.button-font-size;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.clear-entry;
+                clicked => {
+                    root.key-pressed(CalcKey.clear-entry);
+                }
+            }
+
+            CalcButton {
+                label: "=";
+                accessible-name: "Equals";
+                variant: ButtonVariant.accent;
+                font-size: Theme.button-font-size-operator;
+                enabled: root.buttons-enabled;
+                keyboard-pressed: root.pressed-key == CalcKey.equals;
+                clicked => {
+                    root.key-pressed(CalcKey.equals);
+                }
+            }
+        }
+    }
+}
