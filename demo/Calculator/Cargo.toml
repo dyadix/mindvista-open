@@ -5,6 +5,7 @@ edition = "2024"
 description = "Cross-platform CALC-01 PRO desktop calculator built with Rust and Slint"
 
 [dependencies]
+arboard = { version = "3.7", default-features = false }
 slint = "1.19"
 
 [build-dependencies]

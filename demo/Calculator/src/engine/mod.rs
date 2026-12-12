@@ -235,6 +235,42 @@ impl CalculatorEngine {
         self.sync_entry_display();
     }
 
+    /// Deletes the last entered character (`Backspace`) from the active operand.
+    ///
+    /// - If the engine is in an error state, clears the error and resets to `0`.
+    /// - If awaiting a new operand (immediately after an operator), immediately after `=`,
+    ///   or displaying a computed replacement value (e.g., after `%`), this is a no-op so
+    ///   the pending accumulator or evaluated result is not corrupted.
+    /// - Otherwise removes the trailing character from the active input buffer, falling
+    ///   back to `"0"` when no digits remain (never leaving a bare `"-"` or `"-0"`).
+    pub fn backspace(&mut self) {
+        if self.error.is_some() {
+            self.all_clear();
+            return;
+        }
+
+        if self.awaiting_operand || self.just_evaluated || self.replace_input_on_digit {
+            return;
+        }
+
+        if self.input_buffer == "0" {
+            return;
+        }
+
+        self.input_buffer.pop();
+
+        if self.input_buffer.is_empty() || self.input_buffer == "-" || self.input_buffer == "-0" {
+            self.input_buffer = "0".to_string();
+        } else if self.input_buffer == "-0." {
+            self.input_buffer = "0.".to_string();
+        }
+
+        if let Ok(parsed) = self.input_buffer.parse::<Decimal>() {
+            self.current_value = parsed;
+            self.sync_entry_display();
+        }
+    }
+
     /// Appends a decimal digit (`0..=9`) to the active entry.
     ///
     /// If the engine is in an error state or has just finished evaluating `=`,
@@ -1403,5 +1439,86 @@ mod tests {
         assert_eq!(engine.display().line, "1,000 + 125");
         assert_eq!(engine.evaluate(), Ok(dec("1125")));
         assert_eq!(engine.display().line, "1,000 + 125 = 1,125");
+    }
+
+    #[test]
+    fn backspace_edits_active_entry_and_respects_state_boundaries() {
+        let mut engine = CalculatorEngine::new();
+
+        // Backspace on initial 0 is a no-op.
+        engine.backspace();
+        assert_eq!(engine.display().value, "0");
+
+        // Multi-digit integer deletion updates thousands separators and falls back to 0.
+        enter_digits(&mut engine, "1248");
+        assert_eq!(engine.display().value, "1,248");
+        engine.backspace();
+        assert_eq!(engine.display().value, "124");
+        assert_eq!(engine.current_value(), dec("124"));
+        engine.backspace();
+        assert_eq!(engine.display().value, "12");
+        engine.backspace();
+        assert_eq!(engine.display().value, "1");
+        engine.backspace();
+        assert_eq!(engine.display().value, "0");
+        assert_eq!(engine.current_value(), Decimal::ZERO);
+
+        // Decimal point and fractional digits delete cleanly.
+        enter_digits(&mut engine, "12");
+        engine.input_decimal_point();
+        enter_digits(&mut engine, "5");
+        assert_eq!(engine.display().value, "12.5");
+        engine.backspace();
+        assert_eq!(engine.display().value, "12.");
+        assert_eq!(engine.current_value(), dec("12"));
+        engine.backspace();
+        assert_eq!(engine.display().value, "12");
+
+        // Negative single-digit and -0.x values never leave bare "-" or "-0".
+        engine.all_clear();
+        enter_digits(&mut engine, "7");
+        engine.toggle_sign();
+        assert_eq!(engine.display().value, "-7");
+        engine.backspace();
+        assert_eq!(engine.display().value, "0");
+        assert_eq!(engine.raw_input(), "0");
+
+        engine.all_clear();
+        engine.input_decimal_point();
+        enter_digits(&mut engine, "5");
+        engine.toggle_sign();
+        assert_eq!(engine.display().value, "-0.5");
+        engine.backspace();
+        assert_eq!(engine.display().value, "0.");
+        assert_eq!(engine.raw_input(), "0.");
+        engine.backspace();
+        assert_eq!(engine.display().value, "0");
+
+        // Mid-expression: no-op immediately after operator, edits second operand once typed.
+        engine.all_clear();
+        enter_digits(&mut engine, "50");
+        engine.input_operation(Operation::Add);
+        engine.backspace();
+        assert_eq!(engine.display().line, "50 +");
+
+        enter_digits(&mut engine, "25");
+        engine.backspace();
+        assert_eq!(engine.display().line, "50 + 2");
+        assert_eq!(engine.evaluate(), Ok(dec("52")));
+
+        // After evaluation (=), backspace does not mutate the evaluated result.
+        engine.backspace();
+        assert_eq!(engine.display().line, "50 + 2 = 52");
+        assert_eq!(engine.current_value(), dec("52"));
+
+        // After error (division by zero), backspace clears the error back to 0.
+        engine.all_clear();
+        enter_digits(&mut engine, "8");
+        engine.input_operation(Operation::Divide);
+        enter_digits(&mut engine, "0");
+        assert_eq!(engine.evaluate(), Err(CalcError::DivisionByZero));
+        engine.backspace();
+        assert_eq!(engine.error(), None);
+        assert_eq!(engine.display().value, "0");
     }
 }

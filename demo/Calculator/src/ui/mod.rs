@@ -2,14 +2,21 @@
 //!
 //! Bridges the compiled `.slint` interface with the Rust `engine` and `theme` modules.
 
+pub mod clipboard;
 pub mod controller;
+pub mod keyboard;
 pub mod keypad;
 pub mod lcd;
 pub mod window;
 
 use slint::{ModelRc, VecModel};
 
+pub use crate::ui::clipboard::{
+    ClipboardBackend, MemoryClipboard, SystemClipboard, format_clipboard_value,
+    parse_clipboard_decimal,
+};
 pub use crate::ui::controller::{CalculatorController, dispatch_keypad_key};
+pub use crate::ui::keyboard::{KeyModifiers, KeyboardAction, map_key_event};
 
 use crate::engine::{DisplayState, DisplayToken, DisplayTokenKind};
 use crate::ui::keypad::KeypadKey;
@@ -731,5 +738,336 @@ mod tests {
         drop(window);
         assert!(!controller.handle_key(KeypadKey::Digit9));
         assert!(!controller.sync_lcd());
+    }
+
+    fn press_window_key(
+        window: &MainWindow,
+        text: impl Into<slint::SharedString>,
+    ) -> slint::platform::WindowEventDispatchResult {
+        use slint::ComponentHandle;
+        use slint::platform::WindowEvent;
+
+        window
+            .window()
+            .dispatch_event_with_result(WindowEvent::KeyPressed { text: text.into() })
+            .expect("headless KeyPressed dispatch should succeed")
+    }
+
+    fn release_window_key(
+        window: &MainWindow,
+        text: impl Into<slint::SharedString>,
+    ) -> slint::platform::WindowEventDispatchResult {
+        use slint::ComponentHandle;
+        use slint::platform::WindowEvent;
+
+        window
+            .window()
+            .dispatch_event_with_result(WindowEvent::KeyReleased { text: text.into() })
+            .expect("headless KeyReleased dispatch should succeed")
+    }
+
+    fn tap_window_key(
+        window: &MainWindow,
+        text: impl Into<slint::SharedString>,
+    ) -> slint::platform::WindowEventDispatchResult {
+        let s: slint::SharedString = text.into();
+        let res = press_window_key(window, s.clone());
+        release_window_key(window, s);
+        res
+    }
+
+    #[test]
+    fn keyboard_mappings_drive_full_arithmetic_backspace_escape_delete_and_visual_feedback() {
+        use slint::ComponentHandle;
+        use slint::platform::{Key, WindowEvent, WindowEventDispatchResult};
+
+        init_headless_platform();
+
+        let window = MainWindow::new().expect("MainWindow should instantiate headlessly");
+        let _controller = attach_calculator(&window);
+        window.show().expect("headless window show should succeed");
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+
+        assert!(
+            window.get_keyboard_has_focus(),
+            "MainWindow root FocusScope should hold keyboard focus on startup"
+        );
+
+        // Reference equation `1,248 × 4 = 4,992` entered purely via keyboard events,
+        // verifying synchronized circular button depression on press and release.
+        for &(ch, expected_active, expected_display) in &[
+            ("1", CalcKey::Digit1, "1"),
+            ("2", CalcKey::Digit2, "12"),
+            ("4", CalcKey::Digit4, "124"),
+            ("8", CalcKey::Digit8, "1,248"),
+            ("*", CalcKey::Multiply, "1,248 ×"),
+            ("4", CalcKey::Digit4, "1,248 × 4"),
+        ] {
+            assert_eq!(
+                press_window_key(&window, ch),
+                WindowEventDispatchResult::Accepted
+            );
+            assert_eq!(window.get_active_keyboard_key(), expected_active);
+            assert_eq!(window.get_display_text().as_str(), expected_display);
+            assert_eq!(
+                release_window_key(&window, ch),
+                WindowEventDispatchResult::Accepted
+            );
+            assert_eq!(window.get_active_keyboard_key(), CalcKey::None);
+        }
+
+        // Enter (Key::Return) evaluates and depresses `=`.
+        assert_eq!(
+            press_window_key(&window, Key::Return),
+            WindowEventDispatchResult::Accepted
+        );
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::Equals);
+        assert_eq!(window.get_display_text().as_str(), "1,248 × 4 = 4,992");
+        assert_eq!(window.get_lcd_value_text().as_str(), "4,992");
+        release_window_key(&window, Key::Return);
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::None);
+
+        // Escape triggers All Clear (AC) and depresses the AC button.
+        assert_eq!(
+            press_window_key(&window, Key::Escape),
+            WindowEventDispatchResult::Accepted
+        );
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::AllClear);
+        assert_eq!(window.get_display_text().as_str(), "0");
+        release_window_key(&window, Key::Escape);
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::None);
+
+        // All remaining digits (0, 3, 5, 6, 7, 9), decimal (.), +, -, /, %, =, Backspace, Delete.
+        for key in ["3", ".", "5", "9", "+", "6", "7", "0"] {
+            tap_window_key(&window, key);
+        }
+        assert_eq!(window.get_display_text().as_str(), "3.59 + 670");
+
+        // Backspace removes last digit of active operand without depressing any keypad button.
+        assert_eq!(
+            press_window_key(&window, Key::Backspace),
+            WindowEventDispatchResult::Accepted
+        );
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::None);
+        assert_eq!(window.get_display_text().as_str(), "3.59 + 67");
+        release_window_key(&window, Key::Backspace);
+
+        // Delete clears only the current entry (C), keeping `3.59 +`.
+        assert_eq!(
+            press_window_key(&window, Key::Delete),
+            WindowEventDispatchResult::Accepted
+        );
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::ClearEntry);
+        assert_eq!(window.get_display_text().as_str(), "3.59 +");
+        release_window_key(&window, Key::Delete);
+
+        // Finish with `=`, then `-`, `/`, `%`.
+        for key in ["0", ".", "4", "1", "="] {
+            tap_window_key(&window, key);
+        }
+        assert_eq!(window.get_display_text().as_str(), "3.59 + 0.41 = 4");
+
+        for key in ["-", "1", "="] {
+            tap_window_key(&window, key);
+        }
+        assert_eq!(window.get_display_text().as_str(), "4 - 1 = 3");
+
+        for key in ["/", "6", "="] {
+            tap_window_key(&window, key);
+        }
+        assert_eq!(window.get_display_text().as_str(), "3 ÷ 6 = 0.5");
+
+        // Percent via keyboard: 200 + 10 % Enter -> 220.
+        tap_window_key(&window, Key::Escape);
+        for key in ["2", "0", "0", "+", "1", "0", "%"] {
+            tap_window_key(&window, key);
+        }
+        assert_eq!(window.get_display_text().as_str(), "200 + 20");
+        tap_window_key(&window, Key::Return);
+        assert_eq!(window.get_display_text().as_str(), "200 + 20 = 220");
+
+        // Key rollover: holding 7, pressing 8, releasing 7 keeps 8 visually depressed.
+        press_window_key(&window, "7");
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::Digit7);
+        press_window_key(&window, "8");
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::Digit8);
+        release_window_key(&window, "7");
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::Digit8);
+        release_window_key(&window, "8");
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::None);
+
+        // Shifted symbol release: Shift+8 -> `*`, release Shift first, then release `8`.
+        press_window_key(&window, Key::Shift);
+        press_window_key(&window, "*");
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::Multiply);
+        release_window_key(&window, Key::Shift);
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::Multiply);
+        release_window_key(&window, "8");
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::None);
+
+        // Focus loss clears any held visual button state, and clicking a button preserves
+        // keyboard focus for subsequent typing.
+        press_window_key(&window, "5");
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::Digit5);
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        assert_eq!(window.get_active_keyboard_key(), CalcKey::None);
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+
+        click_keypad_button(&window, KeypadKey::AllClear);
+        click_keypad_button(&window, KeypadKey::Digit9);
+        tap_window_key(&window, "+");
+        tap_window_key(&window, "1");
+        tap_window_key(&window, Key::Return);
+        assert_eq!(window.get_display_text().as_str(), "9 + 1 = 10");
+
+        // Unmapped keys and unrelated modifier combinations are rejected, not swallowed.
+        assert_eq!(
+            tap_window_key(&window, "a"),
+            WindowEventDispatchResult::Rejected
+        );
+        press_window_key(&window, Key::Control);
+        assert_eq!(
+            tap_window_key(&window, "q"),
+            WindowEventDispatchResult::Rejected
+        );
+        assert_eq!(
+            tap_window_key(&window, "7"),
+            WindowEventDispatchResult::Rejected
+        );
+        release_window_key(&window, Key::Control);
+
+        press_window_key(&window, Key::Alt);
+        assert_eq!(
+            tap_window_key(&window, "c"),
+            WindowEventDispatchResult::Rejected
+        );
+        release_window_key(&window, Key::Alt);
+    }
+
+    #[test]
+    fn cross_platform_copy_and_paste_shortcuts_work_via_focus_scope() {
+        use slint::ComponentHandle;
+        use slint::platform::{Key, WindowEvent, WindowEventDispatchResult};
+
+        init_headless_platform();
+
+        let window = MainWindow::new().expect("MainWindow should instantiate headlessly");
+        configure_window(&window, &default_window_config());
+        let clipboard = MemoryClipboard::new();
+        let _controller = CalculatorController::with_engine_and_clipboard(
+            &window,
+            CalculatorEngine::new(),
+            Box::new(clipboard.clone()),
+        );
+        window.show().expect("headless window show should succeed");
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+
+        // Compute 1,248 × 4 = 4,992 via keyboard, then copy with Ctrl+C (Linux/Windows).
+        for key in ["1", "2", "4", "8", "*", "4"] {
+            tap_window_key(&window, key);
+        }
+        tap_window_key(&window, Key::Return);
+        assert_eq!(window.get_display_text().as_str(), "1,248 × 4 = 4,992");
+
+        press_window_key(&window, Key::Control);
+        assert_eq!(
+            tap_window_key(&window, "c"),
+            WindowEventDispatchResult::Accepted
+        );
+        release_window_key(&window, Key::Control);
+        assert_eq!(clipboard.contents().as_deref(), Some("4992"));
+
+        // Clear, enter `8 +`, and paste `4992` with Ctrl+V -> `8 + 4,992 = 5,000`.
+        tap_window_key(&window, Key::Escape);
+        tap_window_key(&window, "8");
+        tap_window_key(&window, "+");
+
+        press_window_key(&window, Key::Control);
+        assert_eq!(
+            tap_window_key(&window, "v"),
+            WindowEventDispatchResult::Accepted
+        );
+        release_window_key(&window, Key::Control);
+        assert_eq!(window.get_display_text().as_str(), "8 + 4,992");
+
+        tap_window_key(&window, Key::Return);
+        assert_eq!(window.get_display_text().as_str(), "8 + 4,992 = 5,000");
+
+        // macOS Cmd+C / Cmd+V (Meta modifier).
+        press_window_key(&window, Key::Meta);
+        assert_eq!(
+            tap_window_key(&window, "c"),
+            WindowEventDispatchResult::Accepted
+        );
+        release_window_key(&window, Key::Meta);
+        assert_eq!(clipboard.contents().as_deref(), Some("5000"));
+
+        // Paste a formatted negative decimal with Unicode minus via Meta+V.
+        clipboard.set_contents(Some("  −1,234.50 \n".to_string()));
+        press_window_key(&window, Key::Meta);
+        assert_eq!(
+            tap_window_key(&window, "v"),
+            WindowEventDispatchResult::Accepted
+        );
+        release_window_key(&window, Key::Meta);
+        assert_eq!(window.get_display_text().as_str(), "-1,234.5");
+        assert_eq!(window.get_lcd_value_text().as_str(), "-1,234.5");
+
+        // Invalid clipboard text is ignored gracefully without altering LCD or entering error.
+        clipboard.set_contents(Some("not a number".to_string()));
+        press_window_key(&window, Key::Control);
+        assert_eq!(
+            tap_window_key(&window, "v"),
+            WindowEventDispatchResult::Accepted
+        );
+        release_window_key(&window, Key::Control);
+        assert_eq!(window.get_display_text().as_str(), "-1,234.5");
+        assert!(!window.get_lcd_is_error());
+
+        // Copying in Error state does not overwrite the user's clipboard,
+        // and pasting a valid number recovers cleanly from Error state.
+        clipboard.set_contents(Some("2.5e3".to_string()));
+        tap_window_key(&window, Key::Escape);
+        for key in ["8", "/", "0"] {
+            tap_window_key(&window, key);
+        }
+        tap_window_key(&window, Key::Return);
+        assert!(window.get_lcd_is_error());
+
+        press_window_key(&window, Key::Control);
+        tap_window_key(&window, "c");
+        release_window_key(&window, Key::Control);
+        assert_eq!(
+            clipboard.contents().as_deref(),
+            Some("2.5e3"),
+            "copying while in Error state should not clobber clipboard"
+        );
+
+        // Shift+Insert pastes `2.5e3` -> `2,500` and recovers from Error state.
+        press_window_key(&window, Key::Shift);
+        assert_eq!(
+            tap_window_key(&window, Key::Insert),
+            WindowEventDispatchResult::Accepted
+        );
+        release_window_key(&window, Key::Shift);
+        assert!(!window.get_lcd_is_error());
+        assert_eq!(window.get_display_text().as_str(), "2,500");
+
+        // Ctrl+Insert copies `2500`.
+        press_window_key(&window, Key::Control);
+        assert_eq!(
+            tap_window_key(&window, Key::Insert),
+            WindowEventDispatchResult::Accepted
+        );
+        release_window_key(&window, Key::Control);
+        assert_eq!(clipboard.contents().as_deref(), Some("2500"));
     }
 }

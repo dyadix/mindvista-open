@@ -33,7 +33,7 @@ export component MainWindow inherits Window {
     in property <string> lcd-expression-text: "";
     in property <string> lcd-value-text: "0";
     in property <bool> lcd-is-error: false;
-    in property <CalcKey> active-keyboard-key: CalcKey.none;
+    in-out property <CalcKey> active-keyboard-key: CalcKey.none;
 
     out property <bool> lcd-is-stacked: lcd.is-stacked;
     out property <length> lcd-active-font-size: lcd.active-font-size;
@@ -53,8 +53,18 @@ export component MainWindow inherits Window {
     out property <length> chassis-width: chassis.width;
     out property <length> chassis-height: chassis.height;
     out property <length> chassis-border-radius: chassis.outer-radius;
+    out property <bool> keyboard-has-focus: key-handler.has-focus;
 
     callback key-pressed(CalcKey);
+    callback keyboard-key-pressed(string, bool, bool, bool, bool) -> bool;
+    callback keyboard-key-released(string) -> bool;
+    callback keyboard-focus-lost();
+
+    forward-focus: key-handler;
+
+    init => {
+        key-handler.focus();
+    }
 
     title: root.window-title;
     icon: root.window-icon;
@@ -66,75 +76,110 @@ export component MainWindow inherits Window {
     preferred-height: Theme.window-height;
     background: Theme.window-backdrop;
 
-    // Outer backdrop container centers the rounded CALC-01 PRO chassis cleanly on
-    // floating window managers (exact 12px frame margin) and tiling WMs alike.
-    HorizontalLayout {
+    // Root keyboard focus scope captures calculator keys (0-9, ., +-*/, %, Enter,
+    // Backspace, Escape, Delete) and cross-platform copy/paste shortcuts without
+    // interfering with circular button pointer clicks.
+    key-handler := FocusScope {
         width: 100%;
         height: 100%;
-        padding: Theme.window-frame-margin;
-        alignment: center;
 
-        VerticalLayout {
+        key-pressed(event) => {
+            if (root.keyboard-key-pressed(
+                event.text,
+                event.modifiers.control,
+                event.modifiers.meta,
+                event.modifiers.alt,
+                event.modifiers.shift
+            )) {
+                return accept;
+            }
+            return reject;
+        }
+
+        key-released(event) => {
+            if (root.keyboard-key-released(event.text)) {
+                return accept;
+            }
+            return reject;
+        }
+
+        focus-changed-event => {
+            if (!self.has-focus) {
+                root.active-keyboard-key = CalcKey.none;
+                root.keyboard-focus-lost();
+            }
+        }
+
+        // Outer backdrop container centers the rounded CALC-01 PRO chassis cleanly on
+        // floating window managers (exact 12px frame margin) and tiling WMs alike.
+        HorizontalLayout {
+            width: 100%;
+            height: 100%;
+            padding: Theme.window-frame-margin;
             alignment: center;
-            padding: 0px;
 
-            chassis := ChassisFrame {
-                // Centered face column ensures the recessed LCD, CALC-01 PRO badge,
-                // and 4x5 circular button grid align flush on both left and right edges.
-                HorizontalLayout {
-                    alignment: center;
-                    padding: 0px;
+            VerticalLayout {
+                alignment: center;
+                padding: 0px;
 
-                    VerticalLayout {
-                        width: Theme.keypad-width;
+                chassis := ChassisFrame {
+                    // Centered face column ensures the recessed LCD, CALC-01 PRO badge,
+                    // and 4x5 circular button grid align flush on both left and right edges.
+                    HorizontalLayout {
+                        alignment: center;
                         padding: 0px;
-                        spacing: 0px;
 
-                        lcd := LcdDisplay {
-                            width: parent.width;
-                            tokens: root.lcd-tokens;
-                            expression-tokens: root.lcd-expression-tokens;
-                            expression-text: root.lcd-expression-text;
-                            value-text: root.lcd-value-text;
-                            full-text: root.display-text;
-                            is-error: root.lcd-is-error;
-                        }
+                        VerticalLayout {
+                            width: Theme.keypad-width;
+                            padding: 0px;
+                            spacing: 0px;
 
-                        Rectangle {
-                            height: Theme.lcd-to-label-spacing;
-                            background: transparent;
-                        }
-
-                        model-badge := Rectangle {
-                            width: parent.width;
-                            height: Theme.model-label-row-height;
-                            background: transparent;
-
-                            Text {
+                            lcd := LcdDisplay {
                                 width: parent.width;
-                                height: parent.height;
-                                text: root.model-label;
-                                color: Theme.model-label-color;
-                                font-size: Theme.model-label-font-size;
-                                font-weight: 500;
-                                letter-spacing: Theme.model-label-letter-spacing;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                                accessible-role: text;
-                                accessible-label: "Model identifier";
-                                accessible-value: root.model-label;
+                                tokens: root.lcd-tokens;
+                                expression-tokens: root.lcd-expression-tokens;
+                                expression-text: root.lcd-expression-text;
+                                value-text: root.lcd-value-text;
+                                full-text: root.display-text;
+                                is-error: root.lcd-is-error;
                             }
-                        }
 
-                        Rectangle {
-                            height: Theme.label-to-keypad-spacing;
-                            background: transparent;
-                        }
+                            Rectangle {
+                                height: Theme.lcd-to-label-spacing;
+                                background: transparent;
+                            }
 
-                        keypad := KeypadGrid {
-                            pressed-key: root.active-keyboard-key;
-                            key-pressed(key) => {
-                                root.key-pressed(key);
+                            model-badge := Rectangle {
+                                width: parent.width;
+                                height: Theme.model-label-row-height;
+                                background: transparent;
+
+                                Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: root.model-label;
+                                    color: Theme.model-label-color;
+                                    font-size: Theme.model-label-font-size;
+                                    font-weight: 500;
+                                    letter-spacing: Theme.model-label-letter-spacing;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    accessible-role: text;
+                                    accessible-label: "Model identifier";
+                                    accessible-value: root.model-label;
+                                }
+                            }
+
+                            Rectangle {
+                                height: Theme.label-to-keypad-spacing;
+                                background: transparent;
+                            }
+
+                            keypad := KeypadGrid {
+                                pressed-key: root.active-keyboard-key;
+                                key-pressed(key) => {
+                                    root.key-pressed(key);
+                                }
                             }
                         }
                     }

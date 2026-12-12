@@ -1,5 +1,5 @@
-//! Reactive UI controller bridging Slint button events, [`CalculatorEngine`],
-//! and the recessed dot-matrix LCD display.
+//! Reactive UI controller bridging Slint button events, keyboard shortcuts,
+//! cross-platform clipboard actions, [`CalculatorEngine`], and the recessed dot-matrix LCD display.
 //!
 //! Owns the shared calculator state behind an `Rc<RefCell<...>>` and updates the
 //! `MainWindow` LCD token models and scalar properties in place whenever an input
@@ -11,9 +11,15 @@ use std::rc::Rc;
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 
 use crate::engine::{CalculatorEngine, Operation};
+use crate::ui::clipboard::{
+    ClipboardBackend, SystemClipboard, format_clipboard_value, parse_clipboard_decimal,
+};
+use crate::ui::keyboard::{
+    KeyModifiers, KeyboardAction, map_key_event, should_clear_active_key_on_release,
+};
 use crate::ui::keypad::KeypadKey;
 use crate::ui::lcd::LcdPresentation;
-use crate::ui::{CalcKey, LcdToken, MainWindow, from_slint_key, to_slint_token_vec};
+use crate::ui::{CalcKey, LcdToken, MainWindow, from_slint_key, to_slint_key, to_slint_token_vec};
 
 /// Dispatches a semantic [`KeypadKey`] button event to [`CalculatorEngine`].
 ///
@@ -51,9 +57,11 @@ pub fn dispatch_keypad_key(engine: &mut CalculatorEngine, key: KeypadKey) {
 struct ControllerState {
     window: Weak<MainWindow>,
     engine: CalculatorEngine,
+    clipboard: Box<dyn ClipboardBackend>,
     tokens_model: Rc<VecModel<LcdToken>>,
     expression_tokens_model: Rc<VecModel<LcdToken>>,
     last_presentation: Option<LcdPresentation>,
+    active_keyboard_key: Option<KeypadKey>,
     update_count: usize,
 }
 
@@ -81,29 +89,83 @@ impl ControllerState {
         self.update_count += 1;
         true
     }
+
+    fn set_active_keyboard_key(&mut self, key: Option<KeypadKey>) {
+        if self.active_keyboard_key == key {
+            return;
+        }
+        self.active_keyboard_key = key;
+        if let Some(window) = self.window.upgrade() {
+            let slint_key = key.map(to_slint_key).unwrap_or(CalcKey::None);
+            window.set_active_keyboard_key(slint_key);
+        }
+    }
+
+    fn copy_to_clipboard(&mut self) -> Option<String> {
+        let value = format_clipboard_value(&self.engine)?;
+        self.clipboard.set_text(&value).ok()?;
+        Some(value)
+    }
+
+    fn paste_from_clipboard(&mut self) -> bool {
+        let Ok(raw_text) = self.clipboard.get_text() else {
+            return false;
+        };
+        let Some(decimal) = parse_clipboard_decimal(&raw_text) else {
+            return false;
+        };
+        self.engine.input_value(decimal);
+        self.sync_lcd(false)
+    }
+
+    fn execute_keyboard_action(&mut self, action: KeyboardAction) -> bool {
+        match action {
+            KeyboardAction::Keypad(key) => {
+                dispatch_keypad_key(&mut self.engine, key);
+                self.sync_lcd(false)
+            }
+            KeyboardAction::Backspace => {
+                self.engine.backspace();
+                self.sync_lcd(false)
+            }
+            KeyboardAction::Copy => self.copy_to_clipboard().is_some(),
+            KeyboardAction::Paste => self.paste_from_clipboard(),
+        }
+    }
 }
 
-/// Reactive controller connecting [`MainWindow`] button callbacks to [`CalculatorEngine`]
-/// and in-place Slint LCD updates.
+/// Reactive controller connecting [`MainWindow`] button callbacks, keyboard shortcuts,
+/// and clipboard actions to [`CalculatorEngine`] and in-place Slint LCD updates.
 ///
-/// Cloning a `CalculatorController` shares the same underlying engine and reactive LCD
-/// binding. Holding only a [`Weak<MainWindow>`] prevents reference cycles when the
-/// window registers callbacks that capture a clone of the controller.
+/// Cloning a `CalculatorController` shares the same underlying engine, clipboard handle,
+/// and reactive LCD binding. Holding only a [`Weak<MainWindow>`] prevents reference cycles
+/// when the window registers callbacks that capture a clone of the controller.
 #[derive(Clone)]
 pub struct CalculatorController {
     state: Rc<RefCell<ControllerState>>,
 }
 
 impl CalculatorController {
-    /// Creates a new controller with a fresh [`CalculatorEngine`] and wires it to `window`.
+    /// Creates a new controller with a fresh [`CalculatorEngine`] and system clipboard,
+    /// and wires it to `window`.
     pub fn new(window: &MainWindow) -> Self {
         Self::with_engine(window, CalculatorEngine::new())
     }
 
-    /// Wires an existing [`CalculatorEngine`] to `window`, installs persistent reactive
-    /// LCD token models, synchronizes the initial display state, and connects
-    /// `MainWindow::on_key_pressed`.
+    /// Wires an existing [`CalculatorEngine`] to `window` using the native cross-platform
+    /// [`SystemClipboard`].
     pub fn with_engine(window: &MainWindow, engine: CalculatorEngine) -> Self {
+        Self::with_engine_and_clipboard(window, engine, Box::new(SystemClipboard::new()))
+    }
+
+    /// Wires an existing [`CalculatorEngine`] and [`ClipboardBackend`] to `window`,
+    /// installs persistent reactive LCD token models, synchronizes the initial display
+    /// state, and connects keypad button and keyboard `FocusScope` callbacks.
+    pub fn with_engine_and_clipboard(
+        window: &MainWindow,
+        engine: CalculatorEngine,
+        clipboard: Box<dyn ClipboardBackend>,
+    ) -> Self {
         let tokens_model = Rc::new(VecModel::default());
         let expression_tokens_model = Rc::new(VecModel::default());
 
@@ -114,9 +176,11 @@ impl CalculatorController {
             state: Rc::new(RefCell::new(ControllerState {
                 window: window.as_weak(),
                 engine,
+                clipboard,
                 tokens_model,
                 expression_tokens_model,
                 last_presentation: None,
+                active_keyboard_key: None,
                 update_count: 0,
             })),
         };
@@ -125,9 +189,31 @@ impl CalculatorController {
         controller.state.borrow_mut().sync_lcd(true);
 
         // Bind all 4x5 circular keypad button events to the engine + reactive LCD update loop.
-        let handler_controller = controller.clone();
+        let button_controller = controller.clone();
         window.on_key_pressed(move |key| {
-            handler_controller.handle_slint_key(key);
+            button_controller.handle_slint_key(key);
+        });
+
+        // Bind root FocusScope keyboard press, release, and focus-loss events.
+        let key_press_controller = controller.clone();
+        window.on_keyboard_key_pressed(move |text, control, meta, alt, shift| {
+            let modifiers = KeyModifiers {
+                control,
+                meta,
+                alt,
+                shift,
+            };
+            key_press_controller.handle_keyboard_press(text.as_str(), modifiers)
+        });
+
+        let key_release_controller = controller.clone();
+        window.on_keyboard_key_released(move |text| {
+            key_release_controller.handle_keyboard_release(text.as_str())
+        });
+
+        let focus_lost_controller = controller.clone();
+        window.on_keyboard_focus_lost(move || {
+            focus_lost_controller.handle_keyboard_focus_lost();
         });
 
         controller
@@ -152,6 +238,72 @@ impl CalculatorController {
         let mut state = self.state.borrow_mut();
         dispatch_keypad_key(&mut state.engine, key);
         state.sync_lcd(false)
+    }
+
+    /// Deletes the last entered character from the active operand (`Backspace`) and
+    /// reactively synchronizes the LCD display.
+    pub fn handle_backspace(&self) -> bool {
+        let mut state = self.state.borrow_mut();
+        state.engine.backspace();
+        state.sync_lcd(false)
+    }
+
+    /// Copies the current calculator value (ungrouped plain decimal string) to the clipboard.
+    ///
+    /// Returns `Some(copied_text)` on success, or `None` if the calculator is in an error
+    /// state or the clipboard write failed.
+    pub fn copy_to_clipboard(&self) -> Option<String> {
+        self.state.borrow_mut().copy_to_clipboard()
+    }
+
+    /// Reads plain text from the clipboard, parses it as a decimal number if valid,
+    /// loads it into the calculator engine, and reactively updates the LCD display.
+    ///
+    /// Returns `true` if a valid number was pasted and updated the LCD display.
+    pub fn paste_from_clipboard(&self) -> bool {
+        self.state.borrow_mut().paste_from_clipboard()
+    }
+
+    /// Executes a mapped [`KeyboardAction`] directly against the engine/clipboard and
+    /// reactively updates the LCD display.
+    pub fn handle_keyboard_action(&self, action: KeyboardAction) -> bool {
+        self.state.borrow_mut().execute_keyboard_action(action)
+    }
+
+    /// Handles a raw key-pressed event from `MainWindow::keyboard-key-pressed`.
+    ///
+    /// Returns `true` when the key matched a calculator mapping or copy/paste shortcut
+    /// (so Slint accepts the event), or `false` when unmapped (so the OS handles it).
+    pub fn handle_keyboard_press(&self, text: &str, modifiers: KeyModifiers) -> bool {
+        let Some(action) = map_key_event(text, modifiers) else {
+            return false;
+        };
+
+        let mut state = self.state.borrow_mut();
+        state.set_active_keyboard_key(action.visual_keypad_key());
+        state.execute_keyboard_action(action);
+        true
+    }
+
+    /// Handles a raw key-released event from `MainWindow::keyboard-key-released`.
+    ///
+    /// Clears synchronized circular button depression when the active key is released.
+    pub fn handle_keyboard_release(&self, text: &str) -> bool {
+        let mut state = self.state.borrow_mut();
+        let Some(active_key) = state.active_keyboard_key else {
+            return false;
+        };
+        if should_clear_active_key_on_release(active_key, text) {
+            state.set_active_keyboard_key(None);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears any visually depressed keyboard key when the calculator window loses focus.
+    pub fn handle_keyboard_focus_lost(&self) {
+        self.state.borrow_mut().set_active_keyboard_key(None);
     }
 
     /// Runs a custom mutation against the underlying [`CalculatorEngine`] and reactively
