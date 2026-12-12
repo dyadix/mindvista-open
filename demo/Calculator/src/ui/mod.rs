@@ -13,7 +13,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let engine = CalculatorEngine::new();
 
     window.set_window_title(WINDOW_TITLE.into());
-    window.set_display_text(engine.display().value.clone().into());
+    window.set_display_text(engine.display().line.clone().into());
 
     window.run()
 }

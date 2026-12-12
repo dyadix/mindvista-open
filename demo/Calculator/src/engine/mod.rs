@@ -4,8 +4,17 @@
 //! and display formatting are implemented in this module.
 
 pub mod decimal;
+pub mod format;
+pub mod history;
 
 pub use decimal::{CalcError, DISPLAY_SIGNIFICANT_DIGITS, Decimal, ParseDecimalError};
+pub use format::{
+    DisplayToken, DisplayTokenKind, format_completed_expression, format_completed_line,
+    format_decimal, format_number_str, format_pending_expression, join_tokens,
+    tokens_for_active_binary, tokens_for_completed, tokens_for_error, tokens_for_pending,
+    tokens_for_value,
+};
+pub use history::{DEFAULT_HISTORY_CAPACITY, ExpressionHistory, HistoryEntry};
 
 /// Maximum number of digits accepted while entering a single operand.
 pub const MAX_INPUT_DIGITS: usize = 15;
@@ -46,26 +55,36 @@ pub fn compute(lhs: Decimal, op: Operation, rhs: Decimal) -> Result<Decimal, Cal
     op.apply(lhs, rhs)
 }
 
-/// Snapshot of text rendered on the calculator LCD display.
+/// Snapshot of text and styled tokens rendered on the calculator LCD display.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayState {
+    /// Formatted expression prefix (e.g., `"1,248 ×"` or `"1,248 × 4 ="`).
     pub expression: String,
+    /// Formatted primary value or error label (e.g., `"4,992"` or `"Error"`).
     pub value: String,
+    /// Complete single-line formatted LCD text (e.g., `"1,248 × 4 = 4,992"`).
+    pub line: String,
+    /// Structured tokens matching `line`, allowing operators to render muted.
+    pub tokens: Vec<DisplayToken>,
 }
 
 impl Default for DisplayState {
     fn default() -> Self {
+        let tokens = tokens_for_value("0");
         Self {
             expression: String::new(),
             value: "0".to_string(),
+            line: join_tokens(&tokens),
+            tokens,
         }
     }
 }
 
-/// Stateful calculator engine coordinating input, operations, and formatting.
+/// Stateful calculator engine coordinating input, operations, history, and formatting.
 #[derive(Debug, Clone)]
 pub struct CalculatorEngine {
     display: DisplayState,
+    history: ExpressionHistory,
     input_buffer: String,
     current_value: Decimal,
     accumulator: Option<Decimal>,
@@ -79,8 +98,21 @@ pub struct CalculatorEngine {
 
 impl Default for CalculatorEngine {
     fn default() -> Self {
+        Self::with_history_capacity(DEFAULT_HISTORY_CAPACITY)
+    }
+}
+
+impl CalculatorEngine {
+    /// Creates a new calculator engine initialized to `0` with default history capacity.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a new calculator engine retaining at most `capacity` history entries.
+    pub fn with_history_capacity(capacity: usize) -> Self {
         Self {
             display: DisplayState::default(),
+            history: ExpressionHistory::with_capacity(capacity),
             input_buffer: "0".to_string(),
             current_value: Decimal::ZERO,
             accumulator: None,
@@ -92,17 +124,46 @@ impl Default for CalculatorEngine {
             error: None,
         }
     }
-}
-
-impl CalculatorEngine {
-    /// Creates a new calculator engine initialized to `0`.
-    pub fn new() -> Self {
-        Self::default()
-    }
 
     /// Returns the current display snapshot.
     pub fn display(&self) -> &DisplayState {
         &self.display
+    }
+
+    /// Returns the recorded expression history.
+    pub fn history(&self) -> &ExpressionHistory {
+        &self.history
+    }
+
+    /// Clears all entries from the expression history without affecting the active calculation.
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
+    /// Recalls a history entry by chronological `index` (`0` is oldest).
+    ///
+    /// - If no binary operation is pending (or the engine is in an error state),
+    ///   restores the full completed equation (`lhs op rhs = result`) and repeat memory.
+    /// - If a binary operation is currently pending, loads the entry's `result` as the
+    ///   active right-hand operand.
+    ///
+    /// Returns the recalled [`Decimal`] result, or `None` if `index` is out of bounds.
+    pub fn recall_history(&mut self, index: usize) -> Option<Decimal> {
+        let entry = self.history.get(index)?.clone();
+        Some(self.apply_recalled_entry(entry))
+    }
+
+    /// Recalls a history entry by reverse `offset` (`0` is most recent).
+    ///
+    /// Follows the same state-transition rules as [`Self::recall_history`].
+    pub fn recall_recent_history(&mut self, offset: usize) -> Option<Decimal> {
+        let entry = self.history.get_recent(offset)?.clone();
+        Some(self.apply_recalled_entry(entry))
+    }
+
+    /// Returns the unformatted raw input buffer (without thousands separators).
+    pub fn raw_input(&self) -> &str {
+        &self.input_buffer
     }
 
     /// Returns the active arithmetic error, if the engine is currently in an error state.
@@ -125,13 +186,23 @@ impl CalculatorEngine {
         self.last_repeat
     }
 
-    /// All Clear (`AC`): resets the entire calculator state back to `0`,
-    /// clearing any pending operation, expression, repeated `=` memory, and errors.
+    /// All Clear (`AC`): resets the active calculator state back to `0`,
+    /// clearing any pending operation, expression, repeated `=` memory, and errors
+    /// while preserving expression history.
     pub fn all_clear(&mut self) {
-        *self = Self::default();
+        self.display = DisplayState::default();
+        self.input_buffer = "0".to_string();
+        self.current_value = Decimal::ZERO;
+        self.accumulator = None;
+        self.pending_op = None;
+        self.last_repeat = None;
+        self.awaiting_operand = false;
+        self.just_evaluated = false;
+        self.replace_input_on_digit = false;
+        self.error = None;
     }
 
-    /// Alias for [`Self::all_clear`], resetting the calculator state back to its initial values.
+    /// Alias for [`Self::all_clear`], resetting the active calculator state back to its initial values.
     pub fn reset(&mut self) {
         self.all_clear();
     }
@@ -152,7 +223,6 @@ impl CalculatorEngine {
 
         self.current_value = Decimal::ZERO;
         self.input_buffer = "0".to_string();
-        self.display.value = "0".to_string();
         self.replace_input_on_digit = false;
 
         if self.pending_op.is_some() {
@@ -160,8 +230,9 @@ impl CalculatorEngine {
         } else {
             self.just_evaluated = false;
             self.last_repeat = None;
-            self.display.expression.clear();
         }
+
+        self.sync_entry_display();
     }
 
     /// Appends a decimal digit (`0..=9`) to the active entry.
@@ -209,7 +280,7 @@ impl CalculatorEngine {
 
         if let Ok(parsed) = self.input_buffer.parse::<Decimal>() {
             self.current_value = parsed;
-            self.display.value = self.input_buffer.clone();
+            self.sync_entry_display();
         }
     }
 
@@ -228,7 +299,7 @@ impl CalculatorEngine {
             self.current_value = Decimal::ZERO;
             self.awaiting_operand = false;
             self.replace_input_on_digit = false;
-            self.display.value = self.input_buffer.clone();
+            self.sync_entry_display();
             return;
         }
 
@@ -246,13 +317,13 @@ impl CalculatorEngine {
         }
 
         self.input_buffer.push('.');
-        self.display.value = self.input_buffer.clone();
+        self.sync_entry_display();
     }
 
     /// Toggles the sign (`±`) of the currently displayed value.
     ///
     /// - Ignored while in an error state or when the current value is zero (never displays `-0`).
-    /// - Preserves in-progress decimal formatting (such as `"12."` → `"-12."` or `"1.50"` → `"-1.50"`).
+    /// - Preserves in-progress decimal formatting (such as `"1,248."` → `"-1,248."` or `"1.50"` → `"-1.50"`).
     /// - If pressed immediately after an operator (`awaiting_operand`), negates the displayed
     ///   value as the second operand.
     /// - If pressed after `=`, negates the evaluated result and clears the stale expression line.
@@ -268,7 +339,6 @@ impl CalculatorEngine {
             self.replace_input_on_digit = true;
             self.input_buffer = self.current_value.to_display_string();
         } else if self.just_evaluated {
-            self.display.expression.clear();
             self.input_buffer = self.current_value.to_display_string();
         } else if let Some(stripped) = self.input_buffer.strip_prefix('-') {
             self.input_buffer = stripped.to_string();
@@ -276,7 +346,7 @@ impl CalculatorEngine {
             self.input_buffer.insert(0, '-');
         }
 
-        self.display.value = self.input_buffer.clone();
+        self.sync_entry_display();
     }
 
     /// Converts the active entry as a percentage (`%`).
@@ -309,25 +379,25 @@ impl CalculatorEngine {
             Ok(value) => {
                 self.current_value = value;
                 self.input_buffer = value.to_display_string();
-                self.display.value = self.input_buffer.clone();
                 self.awaiting_operand = false;
                 self.replace_input_on_digit = true;
 
                 if self.pending_op.is_none() {
                     self.just_evaluated = false;
                     self.last_repeat = None;
-                    self.display.expression.clear();
                 }
+
+                self.sync_entry_display();
             }
             Err(err) => {
                 let expr = match (self.accumulator, self.pending_op) {
                     (Some(lhs), Some(op)) => format!(
                         "{} {} {}%",
-                        lhs.to_display_string(),
+                        format_decimal(lhs),
                         op.symbol(),
-                        self.current_value.to_display_string()
+                        format_decimal(self.current_value)
                     ),
-                    _ => format!("{}%", self.current_value.to_display_string()),
+                    _ => format!("{}%", format_decimal(self.current_value)),
                 };
                 self.enter_error(err, expr);
             }
@@ -346,13 +416,14 @@ impl CalculatorEngine {
         self.replace_input_on_digit = false;
         self.current_value = value;
         self.input_buffer = value.to_display_string();
-        self.display.value = self.input_buffer.clone();
+        self.sync_entry_display();
     }
 
     /// Queues a binary arithmetic operation (`+`, `-`, `×`, `÷`).
     ///
     /// - If another operation is already pending and a second operand has been
-    ///   entered, the pending operation is evaluated immediately (chaining).
+    ///   entered, the pending operation is evaluated immediately (chaining) and
+    ///   recorded in expression history.
     /// - If an operator is pressed immediately after another operator, the
     ///   pending operator is replaced without evaluating.
     /// - Ignored while in an error state until the calculator is reset or a new
@@ -368,23 +439,24 @@ impl CalculatorEngine {
 
         if let (Some(lhs), Some(prev_op)) = (self.accumulator, self.pending_op) {
             if !self.awaiting_operand {
-                match prev_op.apply(lhs, self.current_value) {
+                let rhs = self.current_value;
+                match prev_op.apply(lhs, rhs) {
                     Ok(result) => {
+                        self.history
+                            .push(HistoryEntry::new(lhs, prev_op, rhs, result));
                         self.accumulator = Some(result);
                         self.current_value = result;
                         self.input_buffer = result.to_display_string();
                         self.pending_op = Some(op);
                         self.awaiting_operand = true;
-                        self.display.value = self.input_buffer.clone();
-                        self.display.expression =
-                            format!("{} {}", result.to_display_string(), op.symbol());
+                        self.sync_entry_display();
                     }
                     Err(err) => {
                         let expr = format!(
                             "{} {} {}",
-                            lhs.to_display_string(),
+                            format_decimal(lhs),
                             prev_op.symbol(),
-                            self.current_value.to_display_string()
+                            format_decimal(rhs)
                         );
                         self.enter_error(err, expr);
                     }
@@ -394,20 +466,19 @@ impl CalculatorEngine {
 
             // Replace pending operator before the second operand is entered.
             self.pending_op = Some(op);
-            self.display.expression = format!("{} {}", lhs.to_display_string(), op.symbol());
+            self.sync_entry_display();
             return;
         }
 
         self.input_buffer = self.current_value.to_display_string();
-        self.display.value = self.input_buffer.clone();
         self.accumulator = Some(self.current_value);
         self.pending_op = Some(op);
         self.awaiting_operand = true;
-        self.display.expression =
-            format!("{} {}", self.current_value.to_display_string(), op.symbol());
+        self.sync_entry_display();
     }
 
-    /// Evaluates the pending binary operation (`=`) and updates the display.
+    /// Evaluates the pending binary operation (`=`), records the result in
+    /// expression history, and updates the display.
     ///
     /// Pressing `=` repeatedly after an evaluation re-applies the last operation
     /// and right-hand operand to the current result (e.g., `10 + 5 = =` yields `15`, then `20`).
@@ -425,21 +496,15 @@ impl CalculatorEngine {
             (self.current_value, op, rhs)
         } else {
             self.input_buffer = self.current_value.to_display_string();
-            self.display.value = self.input_buffer.clone();
             self.just_evaluated = true;
             self.replace_input_on_digit = false;
+            self.sync_entry_display();
             return Ok(self.current_value);
         };
 
-        let expr = format!(
-            "{} {} {} =",
-            lhs.to_display_string(),
-            op.symbol(),
-            rhs.to_display_string()
-        );
-
         match op.apply(lhs, rhs) {
             Ok(result) => {
+                self.history.push(HistoryEntry::new(lhs, op, rhs, result));
                 self.current_value = result;
                 self.input_buffer = result.to_display_string();
                 self.accumulator = None;
@@ -448,18 +513,80 @@ impl CalculatorEngine {
                 self.awaiting_operand = false;
                 self.just_evaluated = true;
                 self.replace_input_on_digit = false;
-                self.display.expression = expr;
-                self.display.value = self.input_buffer.clone();
+                self.set_completed_display(lhs, op, rhs, result);
                 Ok(result)
             }
             Err(err) => {
-                self.enter_error(err, expr);
+                self.enter_error(err, format_completed_expression(lhs, op, rhs));
                 Err(err)
             }
         }
     }
 
+    fn apply_recalled_entry(&mut self, entry: HistoryEntry) -> Decimal {
+        if self.error.is_none() && self.pending_op.is_some() {
+            self.current_value = entry.result;
+            self.input_buffer = entry.result.to_display_string();
+            self.awaiting_operand = false;
+            self.replace_input_on_digit = true;
+            self.sync_entry_display();
+        } else {
+            self.error = None;
+            self.accumulator = None;
+            self.pending_op = None;
+            self.current_value = entry.result;
+            self.input_buffer = entry.result.to_display_string();
+            self.last_repeat = Some((entry.operation, entry.rhs));
+            self.awaiting_operand = false;
+            self.just_evaluated = true;
+            self.replace_input_on_digit = false;
+            self.set_completed_display(entry.lhs, entry.operation, entry.rhs, entry.result);
+        }
+        entry.result
+    }
+
+    fn sync_entry_display(&mut self) {
+        let formatted_value = format_number_str(&self.input_buffer);
+        let (expression, tokens) =
+            if let (Some(lhs), Some(op)) = (self.accumulator, self.pending_op) {
+                let expr = format_pending_expression(lhs, op);
+                let toks = if self.awaiting_operand {
+                    tokens_for_pending(lhs, op)
+                } else {
+                    tokens_for_active_binary(lhs, op, &formatted_value)
+                };
+                (expr, toks)
+            } else {
+                (String::new(), tokens_for_value(&formatted_value))
+            };
+
+        self.display = DisplayState {
+            expression,
+            value: formatted_value,
+            line: join_tokens(&tokens),
+            tokens,
+        };
+    }
+
+    fn set_completed_display(
+        &mut self,
+        lhs: Decimal,
+        op: Operation,
+        rhs: Decimal,
+        result: Decimal,
+    ) {
+        let tokens = tokens_for_completed(lhs, op, rhs, result);
+        self.display = DisplayState {
+            expression: format_completed_expression(lhs, op, rhs),
+            value: format_decimal(result),
+            line: join_tokens(&tokens),
+            tokens,
+        };
+    }
+
     fn enter_error(&mut self, err: CalcError, expression: String) {
+        let error_text = err.display_text();
+        let tokens = tokens_for_error(error_text);
         self.error = Some(err);
         self.accumulator = None;
         self.pending_op = None;
@@ -469,8 +596,12 @@ impl CalculatorEngine {
         self.replace_input_on_digit = false;
         self.current_value = Decimal::ZERO;
         self.input_buffer = "0".to_string();
-        self.display.expression = expression;
-        self.display.value = err.display_text().to_string();
+        self.display = DisplayState {
+            expression,
+            value: error_text.to_string(),
+            line: join_tokens(&tokens),
+            tokens,
+        };
     }
 }
 
@@ -516,19 +647,22 @@ mod tests {
         assert_eq!(engine.evaluate(), Ok(dec("63")));
         assert_eq!(engine.display().value, "63");
 
-        // Multiplication: 1248 × 4 = 4992
+        // Multiplication: 1,248 × 4 = 4,992
         enter_digits(&mut engine, "1248");
         engine.input_operation(Operation::Multiply);
         enter_digits(&mut engine, "4");
         assert_eq!(engine.evaluate(), Ok(dec("4992")));
-        assert_eq!(engine.display().value, "4992");
-        assert_eq!(engine.display().expression, "1248 × 4 =");
+        assert_eq!(engine.display().value, "4,992");
+        assert_eq!(engine.display().expression, "1,248 × 4 =");
+        assert_eq!(engine.display().line, "1,248 × 4 = 4,992");
 
-        // Division: 4992 ÷ 4 = 1248
+        // Division: 4,992 ÷ 4 = 1,248
         engine.input_operation(Operation::Divide);
         enter_digits(&mut engine, "4");
         assert_eq!(engine.evaluate(), Ok(dec("1248")));
-        assert_eq!(engine.display().value, "1248");
+        assert_eq!(engine.display().value, "1,248");
+        assert_eq!(engine.display().expression, "4,992 ÷ 4 =");
+        assert_eq!(engine.display().line, "4,992 ÷ 4 = 1,248");
     }
 
     #[test]
@@ -719,7 +853,8 @@ mod tests {
         engine.all_clear();
         enter_digits(&mut engine, "123456789012345");
         engine.input_decimal_point();
-        assert_eq!(engine.display().value, "123456789012345");
+        assert_eq!(engine.display().value, "123,456,789,012,345");
+        assert_eq!(engine.raw_input(), "123456789012345");
     }
 
     #[test]
@@ -1043,5 +1178,230 @@ mod tests {
         assert_eq!(engine.evaluate(), Err(CalcError::Overflow));
         assert_eq!(engine.error(), Some(CalcError::Overflow));
         assert_eq!(engine.last_repeat(), None);
+    }
+
+    #[test]
+    fn thousands_separated_display_progression_for_reference_equation() {
+        let mut engine = CalculatorEngine::new();
+
+        // Typing 1,248 inserts comma dynamically as the 4th digit arrives.
+        engine.input_digit(1);
+        assert_eq!(engine.display().value, "1");
+        assert_eq!(engine.display().line, "1");
+        engine.input_digit(2);
+        assert_eq!(engine.display().value, "12");
+        engine.input_digit(4);
+        assert_eq!(engine.display().value, "124");
+        engine.input_digit(8);
+        assert_eq!(engine.display().value, "1,248");
+        assert_eq!(engine.display().line, "1,248");
+        assert_eq!(engine.display().tokens, vec![DisplayToken::number("1,248")]);
+
+        // Pressing × shows pending expression with muted operator token.
+        engine.input_operation(Operation::Multiply);
+        assert_eq!(engine.display().expression, "1,248 ×");
+        assert_eq!(engine.display().value, "1,248");
+        assert_eq!(engine.display().line, "1,248 ×");
+        assert_eq!(
+            engine.display().tokens,
+            vec![DisplayToken::number("1,248"), DisplayToken::operator("×")]
+        );
+
+        // Entering second operand 4 shows full in-progress expression.
+        engine.input_digit(4);
+        assert_eq!(engine.display().expression, "1,248 ×");
+        assert_eq!(engine.display().value, "4");
+        assert_eq!(engine.display().line, "1,248 × 4");
+        assert_eq!(
+            engine.display().tokens,
+            vec![
+                DisplayToken::number("1,248"),
+                DisplayToken::operator("×"),
+                DisplayToken::number("4"),
+            ]
+        );
+
+        // Evaluating = produces `1,248 × 4 = 4,992` with muted × and = tokens.
+        assert_eq!(engine.evaluate(), Ok(dec("4992")));
+        assert_eq!(engine.display().expression, "1,248 × 4 =");
+        assert_eq!(engine.display().value, "4,992");
+        assert_eq!(engine.display().line, "1,248 × 4 = 4,992");
+        assert_eq!(
+            engine.display().tokens,
+            vec![
+                DisplayToken::number("1,248"),
+                DisplayToken::operator("×"),
+                DisplayToken::number("4"),
+                DisplayToken::operator("="),
+                DisplayToken::number("4,992"),
+            ]
+        );
+
+        // Repeated = formats large results cleanly: 4,992 × 4 = 19,968.
+        assert_eq!(engine.evaluate(), Ok(dec("19968")));
+        assert_eq!(engine.display().expression, "4,992 × 4 =");
+        assert_eq!(engine.display().value, "19,968");
+        assert_eq!(engine.display().line, "4,992 × 4 = 19,968");
+    }
+
+    #[test]
+    fn thousands_formatting_with_negatives_decimals_and_clear_entry() {
+        let mut engine = CalculatorEngine::new();
+
+        // Decimal entry with thousands separator preserves trailing dot and zeros.
+        enter_digits(&mut engine, "1248");
+        engine.input_decimal_point();
+        assert_eq!(engine.display().value, "1,248.");
+        assert_eq!(engine.display().line, "1,248.");
+        engine.toggle_sign();
+        assert_eq!(engine.display().value, "-1,248.");
+        assert_eq!(engine.display().line, "-1,248.");
+        engine.input_digit(5);
+        engine.input_digit(0);
+        assert_eq!(engine.display().value, "-1,248.50");
+        assert_eq!(engine.display().line, "-1,248.50");
+
+        // Adding a large second operand formats both sides; C drops only the second operand.
+        engine.input_operation(Operation::Add);
+        assert_eq!(engine.display().expression, "-1,248.5 +");
+        assert_eq!(engine.display().line, "-1,248.5 +");
+        enter_digits(&mut engine, "10000");
+        assert_eq!(engine.display().value, "10,000");
+        assert_eq!(engine.display().line, "-1,248.5 + 10,000");
+        engine.clear_entry();
+        assert_eq!(engine.display().value, "0");
+        assert_eq!(engine.display().expression, "-1,248.5 +");
+        assert_eq!(engine.display().line, "-1,248.5 +");
+        enter_digits(&mut engine, "2248");
+        engine.input_decimal_point();
+        engine.input_digit(5);
+        assert_eq!(engine.evaluate(), Ok(dec("1000")));
+        assert_eq!(engine.display().line, "-1,248.5 + 2,248.5 = 1,000");
+    }
+
+    #[test]
+    fn expression_history_records_evaluations_chains_and_preserves_across_ac() {
+        let mut engine = CalculatorEngine::with_history_capacity(3);
+        assert!(engine.history().is_empty());
+
+        // Standalone = does not record a history entry.
+        enter_digits(&mut engine, "42");
+        assert_eq!(engine.evaluate(), Ok(dec("42")));
+        assert!(engine.history().is_empty());
+
+        // Evaluate 1,248 × 4 = 4,992.
+        enter_digits(&mut engine, "1248");
+        engine.input_operation(Operation::Multiply);
+        enter_digits(&mut engine, "4");
+        assert_eq!(engine.evaluate(), Ok(dec("4992")));
+        assert_eq!(engine.history().len(), 1);
+        assert_eq!(
+            engine.history().latest().unwrap().formatted_line(),
+            "1,248 × 4 = 4,992"
+        );
+
+        // AC clears active state but preserves expression history.
+        engine.all_clear();
+        assert_eq!(engine.display().line, "0");
+        assert_eq!(engine.history().len(), 1);
+
+        // Chained operation records both intermediate and final evaluations:
+        // 1,000 + 250 × 2 = 2,500 -> history gets `1,000 + 250 = 1,250` and `1,250 × 2 = 2,500`.
+        enter_digits(&mut engine, "1000");
+        engine.input_operation(Operation::Add);
+        enter_digits(&mut engine, "250");
+        engine.input_operation(Operation::Multiply);
+        enter_digits(&mut engine, "2");
+        assert_eq!(engine.evaluate(), Ok(dec("2500")));
+        assert_eq!(engine.history().len(), 3);
+        let lines: Vec<String> = engine
+            .history()
+            .entries()
+            .iter()
+            .map(HistoryEntry::formatted_line)
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                "1,248 × 4 = 4,992",
+                "1,000 + 250 = 1,250",
+                "1,250 × 2 = 2,500",
+            ]
+        );
+
+        // Errors are not added to expression history.
+        engine.input_operation(Operation::Divide);
+        engine.input_digit(0);
+        assert_eq!(engine.evaluate(), Err(CalcError::DivisionByZero));
+        assert_eq!(engine.display().line, "Error");
+        assert_eq!(engine.display().expression, "2,500 ÷ 0 =");
+        assert_eq!(engine.history().len(), 3);
+
+        // Next successful calculation evicts the oldest entry (capacity = 3).
+        enter_digits(&mut engine, "5000");
+        engine.input_operation(Operation::Subtract);
+        enter_digits(&mut engine, "1000");
+        assert_eq!(engine.evaluate(), Ok(dec("4000")));
+        assert_eq!(engine.history().len(), 3);
+        let recent_lines: Vec<String> = engine
+            .history()
+            .recent()
+            .map(HistoryEntry::formatted_line)
+            .collect();
+        assert_eq!(
+            recent_lines,
+            vec![
+                "5,000 - 1,000 = 4,000",
+                "1,250 × 2 = 2,500",
+                "1,000 + 250 = 1,250",
+            ]
+        );
+
+        // clear_history clears history without disturbing the active display.
+        engine.clear_history();
+        assert!(engine.history().is_empty());
+        assert_eq!(engine.display().line, "5,000 - 1,000 = 4,000");
+    }
+
+    #[test]
+    fn recalling_history_entries_when_idle_or_mid_expression() {
+        let mut engine = CalculatorEngine::new();
+
+        // Populate two entries.
+        enter_digits(&mut engine, "1248");
+        engine.input_operation(Operation::Multiply);
+        enter_digits(&mut engine, "4");
+        assert_eq!(engine.evaluate(), Ok(dec("4992")));
+
+        enter_digits(&mut engine, "100");
+        engine.input_operation(Operation::Add);
+        enter_digits(&mut engine, "25");
+        assert_eq!(engine.evaluate(), Ok(dec("125")));
+
+        // Out-of-bounds recall returns None without mutating state.
+        assert_eq!(engine.recall_history(99), None);
+        assert_eq!(engine.display().line, "100 + 25 = 125");
+
+        // Recall oldest entry while idle restores full equation and repeat memory.
+        assert_eq!(engine.recall_history(0), Some(dec("4992")));
+        assert_eq!(engine.display().expression, "1,248 × 4 =");
+        assert_eq!(engine.display().value, "4,992");
+        assert_eq!(engine.display().line, "1,248 × 4 = 4,992");
+        assert_eq!(engine.last_repeat(), Some((Operation::Multiply, dec("4"))));
+
+        // Pressing = repeats the recalled operation: 4,992 × 4 = 19,968.
+        assert_eq!(engine.evaluate(), Ok(dec("19968")));
+        assert_eq!(engine.display().line, "4,992 × 4 = 19,968");
+
+        // Recall mid-expression loads the recalled result as the second operand.
+        engine.all_clear();
+        enter_digits(&mut engine, "1000");
+        engine.input_operation(Operation::Add);
+        assert_eq!(engine.recall_recent_history(1), Some(dec("125")));
+        assert_eq!(engine.display().expression, "1,000 +");
+        assert_eq!(engine.display().value, "125");
+        assert_eq!(engine.display().line, "1,000 + 125");
+        assert_eq!(engine.evaluate(), Ok(dec("1125")));
+        assert_eq!(engine.display().line, "1,000 + 125 = 1,125");
     }
 }
