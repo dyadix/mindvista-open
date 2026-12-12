@@ -1,0 +1,32 @@
+import { Theme } from "theme.slint";
+
+export component MainWindow inherits Window {
+    in property <string> window-title: "CALC-01 PRO";
+    in property <string> display-text: "0";
+
+    title: root.window-title;
+    preferred-width: 360px;
+    preferred-height: 540px;
+    background: Theme.chassis;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        Rectangle {
+            height: 88px;
+            border-radius: 8px;
+            background: Theme.lcd-background;
+
+            Text {
+                text: root.display-text;
+                color: Theme.lcd-digits;
+                font-size: 32px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                x: 16px;
+                width: parent.width - 32px;
+            }
+        }
+    }
+}
