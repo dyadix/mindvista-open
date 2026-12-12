@@ -1,0 +1,68 @@
+import { Theme } from "../theme.slint";
+
+/// Rounded hardware chassis housing for the CALC-01 PRO calculator.
+///
+/// Reproduces the layered framing seen in `UI.png`:
+/// 1. Outer rounded metallic slate rim (`Theme.chassis-border-outer-*`) casting a
+///    soft elevation shadow onto the dark window backdrop (`Theme.window-backdrop`).
+/// 2. Recessed dark seam/groove (`Theme.chassis-border-inner`) separating rim and face.
+/// 3. Matte dark-charcoal inner faceplate (`Theme.chassis-*`) with a crisp 1px
+///    inner highlight rim and rounded clipping for all calculator controls.
+export component ChassisFrame inherits Rectangle {
+    out property <length> outer-radius: Theme.chassis-border-radius;
+    out property <length> inner-radius: Theme.chassis-inner-radius;
+
+    width: Theme.chassis-width;
+    height: Theme.chassis-height;
+    border-radius: Theme.chassis-border-radius;
+    background: @linear-gradient(
+        180deg,
+        Theme.chassis-border-outer-top 0%,
+        Theme.chassis-border-outer 45%,
+        Theme.chassis-border-outer-bottom 100%
+    );
+    border-width: 1px;
+    border-color: Theme.chassis-border-outer-edge;
+    drop-shadow-color: Theme.chassis-drop-shadow;
+    drop-shadow-blur: Theme.chassis-drop-shadow-blur;
+    drop-shadow-offset-y: Theme.chassis-drop-shadow-y;
+
+    // Recessed dark seam separating the outer metallic rim from the matte face.
+    groove := Rectangle {
+        x: Theme.chassis-outer-rim-width;
+        y: Theme.chassis-outer-rim-width;
+        width: parent.width - 2 * Theme.chassis-outer-rim-width;
+        height: parent.height - 2 * Theme.chassis-outer-rim-width;
+        border-radius: Theme.chassis-groove-radius;
+        background: Theme.chassis-border-inner;
+
+        // Inner matte charcoal faceplate with subtle top-to-bottom lighting and bevel rim.
+        faceplate := Rectangle {
+            x: Theme.chassis-groove-width;
+            y: Theme.chassis-groove-width;
+            width: parent.width - 2 * Theme.chassis-groove-width;
+            height: parent.height - 2 * Theme.chassis-groove-width;
+            border-radius: Theme.chassis-inner-radius;
+            background: @linear-gradient(
+                180deg,
+                Theme.chassis-top 0%,
+                Theme.chassis 35%,
+                Theme.chassis-bottom 100%
+            );
+            border-width: Theme.chassis-inner-border-width;
+            border-color: Theme.chassis-inner-highlight;
+            clip: true;
+
+            VerticalLayout {
+                padding-left: Theme.chassis-padding-x - Theme.chassis-bezel-inset;
+                padding-right: Theme.chassis-padding-x - Theme.chassis-bezel-inset;
+                padding-top: Theme.chassis-padding-top - Theme.chassis-bezel-inset;
+                padding-bottom: Theme.chassis-padding-bottom - Theme.chassis-bezel-inset;
+                spacing: 0px;
+                alignment: start;
+
+                @children
+            }
+        }
+    }
+}

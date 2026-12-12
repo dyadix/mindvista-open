@@ -7,6 +7,7 @@ import {
     LcdToken,
     LcdTokenKind,
 } from "theme.slint";
+import { ChassisFrame } from "components/chassis_frame.slint";
 import { LcdDisplay } from "components/lcd_display.slint";
 import { KeypadGrid } from "components/keypad.slint";
 
@@ -21,7 +22,8 @@ export {
 }
 
 export component MainWindow inherits Window {
-    in property <string> window-title: Theme.model-label;
+    in property <string> window-title: Theme.window-title;
+    in property <image> window-icon: @image-url("../assets/icons/calc01-pro.png");
     in property <string> model-label: Theme.model-label;
     in property <string> display-text: "0";
     in property <[LcdToken]> lcd-tokens: [
@@ -46,83 +48,95 @@ export component MainWindow inherits Window {
     out property <length> keypad-width: keypad.width;
     out property <length> keypad-height: keypad.height;
 
+    out property <length> configured-window-width: Theme.window-width;
+    out property <length> configured-window-height: Theme.window-height;
+    out property <length> chassis-width: chassis.width;
+    out property <length> chassis-height: chassis.height;
+    out property <length> chassis-border-radius: chassis.outer-radius;
+
     callback key-pressed(CalcKey);
 
     title: root.window-title;
-    preferred-width: Theme.keypad-width + 2 * Theme.chassis-padding-x;
-    preferred-height: Theme.chassis-padding-top
-        + Theme.lcd-height
-        + Theme.lcd-to-label-spacing
-        + Theme.model-label-row-height
-        + Theme.label-to-keypad-spacing
-        + Theme.keypad-height
-        + Theme.chassis-padding-bottom;
-    background: Theme.chassis;
+    icon: root.window-icon;
+    min-width: Theme.window-width;
+    max-width: Theme.window-width;
+    preferred-width: Theme.window-width;
+    min-height: Theme.window-height;
+    max-height: Theme.window-height;
+    preferred-height: Theme.window-height;
+    background: Theme.window-backdrop;
 
-    VerticalLayout {
-        padding-left: Theme.chassis-padding-x;
-        padding-right: Theme.chassis-padding-x;
-        padding-top: Theme.chassis-padding-top;
-        padding-bottom: Theme.chassis-padding-bottom;
-        spacing: 0px;
-        alignment: start;
+    // Outer backdrop container centers the rounded CALC-01 PRO chassis cleanly on
+    // floating window managers (exact 12px frame margin) and tiling WMs alike.
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        padding: Theme.window-frame-margin;
+        alignment: center;
 
-        // Centered face column ensures the recessed LCD, CALC-01 PRO badge,
-        // and 4x5 circular button grid align flush on both left and right edges.
-        HorizontalLayout {
+        VerticalLayout {
             alignment: center;
             padding: 0px;
 
-            VerticalLayout {
-                width: Theme.keypad-width;
-                padding: 0px;
-                spacing: 0px;
+            chassis := ChassisFrame {
+                // Centered face column ensures the recessed LCD, CALC-01 PRO badge,
+                // and 4x5 circular button grid align flush on both left and right edges.
+                HorizontalLayout {
+                    alignment: center;
+                    padding: 0px;
 
-                lcd := LcdDisplay {
-                    width: parent.width;
-                    tokens: root.lcd-tokens;
-                    expression-tokens: root.lcd-expression-tokens;
-                    expression-text: root.lcd-expression-text;
-                    value-text: root.lcd-value-text;
-                    full-text: root.display-text;
-                    is-error: root.lcd-is-error;
-                }
+                    VerticalLayout {
+                        width: Theme.keypad-width;
+                        padding: 0px;
+                        spacing: 0px;
 
-                Rectangle {
-                    height: Theme.lcd-to-label-spacing;
-                    background: transparent;
-                }
+                        lcd := LcdDisplay {
+                            width: parent.width;
+                            tokens: root.lcd-tokens;
+                            expression-tokens: root.lcd-expression-tokens;
+                            expression-text: root.lcd-expression-text;
+                            value-text: root.lcd-value-text;
+                            full-text: root.display-text;
+                            is-error: root.lcd-is-error;
+                        }
 
-                model-badge := Rectangle {
-                    width: parent.width;
-                    height: Theme.model-label-row-height;
-                    background: transparent;
+                        Rectangle {
+                            height: Theme.lcd-to-label-spacing;
+                            background: transparent;
+                        }
 
-                    Text {
-                        width: parent.width;
-                        height: parent.height;
-                        text: root.model-label;
-                        color: Theme.model-label-color;
-                        font-size: Theme.model-label-font-size;
-                        font-weight: 500;
-                        letter-spacing: Theme.model-label-letter-spacing;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        accessible-role: text;
-                        accessible-label: "Model identifier";
-                        accessible-value: root.model-label;
-                    }
-                }
+                        model-badge := Rectangle {
+                            width: parent.width;
+                            height: Theme.model-label-row-height;
+                            background: transparent;
 
-                Rectangle {
-                    height: Theme.label-to-keypad-spacing;
-                    background: transparent;
-                }
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: root.model-label;
+                                color: Theme.model-label-color;
+                                font-size: Theme.model-label-font-size;
+                                font-weight: 500;
+                                letter-spacing: Theme.model-label-letter-spacing;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                accessible-role: text;
+                                accessible-label: "Model identifier";
+                                accessible-value: root.model-label;
+                            }
+                        }
 
-                keypad := KeypadGrid {
-                    pressed-key: root.active-keyboard-key;
-                    key-pressed(key) => {
-                        root.key-pressed(key);
+                        Rectangle {
+                            height: Theme.label-to-keypad-spacing;
+                            background: transparent;
+                        }
+
+                        keypad := KeypadGrid {
+                            pressed-key: root.active-keyboard-key;
+                            key-pressed(key) => {
+                                root.key-pressed(key);
+                            }
+                        }
                     }
                 }
             }

@@ -16,13 +16,32 @@ pub const LCD_FONT_FAMILY: &str = "Calc01 Dot Matrix";
 /// Repository-relative path to the bundled dot-matrix TrueType font asset.
 pub const LCD_FONT_ASSET_PATH: &str = "assets/fonts/Calc01DotMatrix.ttf";
 
+/// Repository-relative path to the bundled cross-platform PNG app icon embedded in Slint.
+pub const APP_ICON_PNG_PATH: &str = "assets/icons/calc01-pro.png";
+
+/// Repository-relative path to the multi-resolution Windows `.ico` app icon asset.
+pub const APP_ICON_ICO_PATH: &str = "assets/icons/calc01-pro.ico";
+
+/// Repository-relative path to the scalable vector app icon asset.
+pub const APP_ICON_SVG_PATH: &str = "assets/icons/calc01-pro.svg";
+
+/// Intrinsic square pixel dimension of the bundled PNG app icon.
+pub const APP_ICON_SIZE_PX: u32 = 256;
+
 /// Hex color constants matching the CALC-01 PRO visual specification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
     pub window_backdrop: &'static str,
     pub chassis: &'static str,
+    pub chassis_top: &'static str,
+    pub chassis_bottom: &'static str,
     pub chassis_border_outer: &'static str,
+    pub chassis_border_outer_top: &'static str,
+    pub chassis_border_outer_bottom: &'static str,
+    pub chassis_border_outer_edge: &'static str,
     pub chassis_border_inner: &'static str,
+    pub chassis_inner_highlight: &'static str,
+    pub chassis_drop_shadow: &'static str,
     pub model_label_color: &'static str,
     pub lcd_background: &'static str,
     pub lcd_background_top: &'static str,
@@ -48,8 +67,15 @@ pub struct Palette {
 pub const DEFAULT_PALETTE: Palette = Palette {
     window_backdrop: "#1B1D20",
     chassis: "#24272B",
+    chassis_top: "#272B30",
+    chassis_bottom: "#212428",
     chassis_border_outer: "#50565D",
+    chassis_border_outer_top: "#5A6169",
+    chassis_border_outer_bottom: "#444A51",
+    chassis_border_outer_edge: "#68707A55",
     chassis_border_inner: "#1A1D20",
+    chassis_inner_highlight: "#373D42",
+    chassis_drop_shadow: "#00000080",
     model_label_color: "#8A929A",
     lcd_background: "#103542",
     lcd_background_top: "#143E4D",
@@ -159,6 +185,31 @@ pub const CHASSIS_PADDING_BOTTOM_PX: f32 = 36.0;
 pub const LCD_TO_LABEL_SPACING_PX: f32 = 8.0;
 pub const LABEL_TO_KEYPAD_SPACING_PX: f32 = 16.0;
 pub const BUTTON_TRANSITION_MS: u32 = 90;
+
+/// Cross-platform window & rounded chassis framing geometry metrics shared between Rust and Slint.
+pub const WINDOW_FRAME_MARGIN_PX: f32 = 12.0;
+pub const CHASSIS_OUTER_RIM_WIDTH_PX: f32 = 5.0;
+pub const CHASSIS_GROOVE_WIDTH_PX: f32 = 2.0;
+pub const CHASSIS_BEZEL_INSET_PX: f32 = CHASSIS_OUTER_RIM_WIDTH_PX + CHASSIS_GROOVE_WIDTH_PX;
+pub const CHASSIS_INNER_BORDER_WIDTH_PX: f32 = 1.0;
+pub const CHASSIS_BORDER_RADIUS_PX: f32 = 28.0;
+pub const CHASSIS_GROOVE_RADIUS_PX: f32 = CHASSIS_BORDER_RADIUS_PX - CHASSIS_OUTER_RIM_WIDTH_PX;
+pub const CHASSIS_INNER_RADIUS_PX: f32 = CHASSIS_GROOVE_RADIUS_PX - CHASSIS_GROOVE_WIDTH_PX;
+pub const CHASSIS_DROP_SHADOW_BLUR_PX: f32 = 16.0;
+pub const CHASSIS_DROP_SHADOW_Y_PX: f32 = 5.0;
+pub const CHASSIS_WIDTH_PX: f32 = KEYPAD_COLUMNS as f32 * BUTTON_DIAMETER_PX
+    + (KEYPAD_COLUMNS - 1) as f32 * BUTTON_SPACING_PX
+    + 2.0 * CHASSIS_PADDING_X_PX;
+pub const CHASSIS_HEIGHT_PX: f32 = CHASSIS_PADDING_TOP_PX
+    + LCD_HEIGHT_PX
+    + LCD_TO_LABEL_SPACING_PX
+    + MODEL_LABEL_ROW_HEIGHT_PX
+    + LABEL_TO_KEYPAD_SPACING_PX
+    + KEYPAD_ROWS as f32 * BUTTON_DIAMETER_PX
+    + (KEYPAD_ROWS - 1) as f32 * BUTTON_SPACING_PX
+    + CHASSIS_PADDING_BOTTOM_PX;
+pub const WINDOW_WIDTH_PX: f32 = CHASSIS_WIDTH_PX + 2.0 * WINDOW_FRAME_MARGIN_PX;
+pub const WINDOW_HEIGHT_PX: f32 = CHASSIS_HEIGHT_PX + 2.0 * WINDOW_FRAME_MARGIN_PX;
 
 /// Returns tactile elevation/offset metrics for a given button visual state.
 pub const fn button_state_metrics(state: ButtonVisualState) -> ButtonStateMetrics {
@@ -373,8 +424,15 @@ mod tests {
         for hex in [
             DEFAULT_PALETTE.window_backdrop,
             DEFAULT_PALETTE.chassis,
+            DEFAULT_PALETTE.chassis_top,
+            DEFAULT_PALETTE.chassis_bottom,
             DEFAULT_PALETTE.chassis_border_outer,
+            DEFAULT_PALETTE.chassis_border_outer_top,
+            DEFAULT_PALETTE.chassis_border_outer_bottom,
+            DEFAULT_PALETTE.chassis_border_outer_edge,
             DEFAULT_PALETTE.chassis_border_inner,
+            DEFAULT_PALETTE.chassis_inner_highlight,
+            DEFAULT_PALETTE.chassis_drop_shadow,
             DEFAULT_PALETTE.model_label_color,
             DEFAULT_PALETTE.lcd_background,
             DEFAULT_PALETTE.lcd_background_top,

@@ -67,8 +67,15 @@ export global Theme {
     // Chassis & framing palette
     out property <color> window-backdrop: #1B1D20;
     out property <color> chassis: #24272B;
+    out property <color> chassis-top: #272B30;
+    out property <color> chassis-bottom: #212428;
     out property <color> chassis-border-outer: #50565D;
+    out property <color> chassis-border-outer-top: #5A6169;
+    out property <color> chassis-border-outer-bottom: #444A51;
+    out property <color> chassis-border-outer-edge: #68707A55;
     out property <color> chassis-border-inner: #1A1D20;
+    out property <color> chassis-inner-highlight: #373D42;
+    out property <color> chassis-drop-shadow: #00000080;
     out property <color> model-label-color: #8A929A;
 
     // Recessed LCD palette
@@ -93,7 +100,8 @@ export global Theme {
     out property <color> digit-text: #23272C;
     out property <color> light-text: #FFFFFF;
 
-    // Typography tokens
+    // Typography & branding tokens
+    out property <string> window-title: "CALC-01 PRO";
     out property <string> model-label: "CALC-01 PRO";
     out property <string> lcd-font-family: "Calc01 Dot Matrix";
     out property <length> lcd-font-size-lg: 34px;
@@ -129,6 +137,28 @@ export global Theme {
     out property <length> lcd-to-label-spacing: 8px;
     out property <length> label-to-keypad-spacing: 16px;
     out property <length> model-label-row-height: 16px;
+
+    // Cross-platform window & rounded chassis framing geometry tokens
+    out property <length> window-frame-margin: 12px;
+    out property <length> chassis-outer-rim-width: 5px;
+    out property <length> chassis-groove-width: 2px;
+    out property <length> chassis-bezel-inset: root.chassis-outer-rim-width + root.chassis-groove-width;
+    out property <length> chassis-inner-border-width: 1px;
+    out property <length> chassis-border-radius: 28px;
+    out property <length> chassis-groove-radius: root.chassis-border-radius - root.chassis-outer-rim-width;
+    out property <length> chassis-inner-radius: root.chassis-groove-radius - root.chassis-groove-width;
+    out property <length> chassis-drop-shadow-blur: 16px;
+    out property <length> chassis-drop-shadow-y: 5px;
+    out property <length> chassis-width: root.keypad-width + 2 * root.chassis-padding-x;
+    out property <length> chassis-height: root.chassis-padding-top
+        + root.lcd-height
+        + root.lcd-to-label-spacing
+        + root.model-label-row-height
+        + root.label-to-keypad-spacing
+        + root.keypad-height
+        + root.chassis-padding-bottom;
+    out property <length> window-width: root.chassis-width + 2 * root.window-frame-margin;
+    out property <length> window-height: root.chassis-height + 2 * root.window-frame-margin;
     out property <length> button-border-width: 1px;
     out property <length> button-shadow-blur-normal: 6px;
     out property <length> button-shadow-y-normal: 3px;

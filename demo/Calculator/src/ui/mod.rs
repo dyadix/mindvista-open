@@ -4,13 +4,14 @@
 
 pub mod keypad;
 pub mod lcd;
+pub mod window;
 
 use slint::{ModelRc, VecModel};
 
 use crate::engine::{CalculatorEngine, DisplayState, DisplayToken, DisplayTokenKind};
-use crate::theme::{MODEL_LABEL, WINDOW_TITLE};
 use crate::ui::keypad::KeypadKey;
 use crate::ui::lcd::LcdPresentation;
+use crate::ui::window::{configure_window, default_window_config};
 
 slint::include_modules!();
 
@@ -104,8 +105,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let window = MainWindow::new()?;
     let engine = CalculatorEngine::new();
 
-    window.set_window_title(WINDOW_TITLE.into());
-    window.set_model_label(MODEL_LABEL.into());
+    configure_window(&window, &default_window_config());
     apply_display_state(&window, engine.display());
 
     window.run()
@@ -115,12 +115,20 @@ pub fn run() -> Result<(), slint::PlatformError> {
 mod tests {
     use super::*;
     use crate::engine::Operation;
-    use crate::theme::{LCD_FONT_SIZE_INLINE_MIN_PX, LCD_FONT_SIZE_LG_PX, LCD_FONT_SIZE_MIN_PX};
+    use crate::theme::{
+        APP_ICON_SIZE_PX, CHASSIS_BORDER_RADIUS_PX, CHASSIS_HEIGHT_PX, CHASSIS_WIDTH_PX,
+        LCD_FONT_SIZE_INLINE_MIN_PX, LCD_FONT_SIZE_LG_PX, LCD_FONT_SIZE_MIN_PX, MODEL_LABEL,
+        WINDOW_HEIGHT_PX, WINDOW_TITLE, WINDOW_WIDTH_PX,
+    };
     use slint::Model;
     use slint::platform::{Platform, WindowAdapter};
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::Once;
+
+    thread_local! {
+        static LAST_SOFTWARE_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
+    }
 
     struct HeadlessTestPlatform;
 
@@ -129,16 +137,21 @@ mod tests {
             &self,
         ) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-            window.set_size(slint::PhysicalSize::new(360, 580));
+            window.set_size(slint::PhysicalSize::new(
+                WINDOW_WIDTH_PX as u32,
+                WINDOW_HEIGHT_PX as u32,
+            ));
+            LAST_SOFTWARE_WINDOW.with(|slot| {
+                *slot.borrow_mut() = Some(Rc::clone(&window));
+            });
             Ok(window)
         }
     }
 
     fn init_headless_platform() {
-        static INIT: Once = Once::new();
-        INIT.call_once(|| {
-            let _ = slint::platform::set_platform(Box::new(HeadlessTestPlatform));
-        });
+        // Slint's platform context is thread-local; register the headless software
+        // platform on each test thread (no-op if already registered on this thread).
+        let _ = slint::platform::set_platform(Box::new(HeadlessTestPlatform));
     }
 
     fn enter_digits(engine: &mut CalculatorEngine, digits: &str) {
@@ -293,23 +306,15 @@ mod tests {
         assert_eq!(received.borrow()[19], CalcKey::Equals);
 
         // Verify real pointer hit-testing across every cell of the rendered 4x5 button grid.
-        use crate::theme::{
-            BUTTON_DIAMETER_PX, BUTTON_SPACING_PX, CHASSIS_PADDING_TOP_PX, CHASSIS_PADDING_X_PX,
-            LABEL_TO_KEYPAD_SPACING_PX, LCD_HEIGHT_PX, LCD_TO_LABEL_SPACING_PX,
-            MODEL_LABEL_ROW_HEIGHT_PX,
-        };
+        use crate::theme::{BUTTON_DIAMETER_PX, BUTTON_SPACING_PX};
+        use crate::ui::window::keypad_origin_px;
         use slint::platform::{PointerEventButton, WindowEvent};
         use slint::{ComponentHandle, LogicalPosition};
 
         received.borrow_mut().clear();
         window.show().expect("headless window show should succeed");
 
-        let keypad_origin_x = CHASSIS_PADDING_X_PX;
-        let keypad_origin_y = CHASSIS_PADDING_TOP_PX
-            + LCD_HEIGHT_PX
-            + LCD_TO_LABEL_SPACING_PX
-            + MODEL_LABEL_ROW_HEIGHT_PX
-            + LABEL_TO_KEYPAD_SPACING_PX;
+        let (keypad_origin_x, keypad_origin_y) = keypad_origin_px();
         let cell_pitch = BUTTON_DIAMETER_PX + BUTTON_SPACING_PX;
 
         for spec in all_buttons() {
@@ -337,6 +342,104 @@ mod tests {
         assert_eq!(
             clicked_keys, expected_keys,
             "pointer clicks at every 4x5 circular button center should emit matching keys in order"
+        );
+    }
+
+    #[test]
+    fn slint_window_size_rounded_framing_title_and_embedded_icon() {
+        use slint::ComponentHandle;
+
+        init_headless_platform();
+
+        let window = MainWindow::new().expect("MainWindow should instantiate headlessly");
+        let config = default_window_config();
+        configure_window(&window, &config);
+
+        assert_eq!(window.get_window_title().as_str(), WINDOW_TITLE);
+        assert_eq!(window.get_model_label().as_str(), MODEL_LABEL);
+
+        // Verify configured cross-platform window and rounded chassis dimensions.
+        assert!((window.get_configured_window_width() - WINDOW_WIDTH_PX).abs() < 0.01);
+        assert!((window.get_configured_window_height() - WINDOW_HEIGHT_PX).abs() < 0.01);
+        assert!((window.get_chassis_width() - CHASSIS_WIDTH_PX).abs() < 0.01);
+        assert!((window.get_chassis_height() - CHASSIS_HEIGHT_PX).abs() < 0.01);
+        assert!((window.get_chassis_border_radius() - CHASSIS_BORDER_RADIUS_PX).abs() < 0.01);
+
+        let actual_size = window.window().size();
+        assert_eq!(actual_size.width, WINDOW_WIDTH_PX as u32);
+        assert_eq!(actual_size.height, WINDOW_HEIGHT_PX as u32);
+
+        // Verify embedded app icon is non-empty, 256x256, with transparent corners and opaque core.
+        let icon = window.get_window_icon();
+        assert_eq!(
+            (icon.size().width, icon.size().height),
+            (APP_ICON_SIZE_PX, APP_ICON_SIZE_PX),
+            "embedded window icon should be {APP_ICON_SIZE_PX}x{APP_ICON_SIZE_PX}"
+        );
+        let rgba = icon
+            .to_rgba8()
+            .expect("embedded PNG window icon should decode to RGBA8 pixels");
+        assert_eq!(rgba.width(), APP_ICON_SIZE_PX);
+        assert_eq!(rgba.height(), APP_ICON_SIZE_PX);
+        let corner = rgba.as_slice()[0];
+        assert_eq!(
+            corner.a, 0,
+            "rounded app icon corner pixel should be transparent"
+        );
+        let center = rgba.as_slice()[(128 * APP_ICON_SIZE_PX + 128) as usize];
+        assert_eq!(center.a, 255, "app icon interior pixel should be opaque");
+
+        // Render a frame headlessly and verify the layered rounded framing pixels:
+        // dark backdrop in the window corner -> metallic outer rim -> recessed groove -> matte chassis.
+        use crate::theme::{CHASSIS_OUTER_RIM_WIDTH_PX, WINDOW_FRAME_MARGIN_PX};
+        use slint::platform::software_renderer::Rgb565Pixel;
+
+        window.show().expect("headless window show should succeed");
+        let sw_window = LAST_SOFTWARE_WINDOW
+            .with(|slot| slot.borrow().clone())
+            .expect("software window should be captured");
+
+        let w = WINDOW_WIDTH_PX as usize;
+        let h = WINDOW_HEIGHT_PX as usize;
+        let mut fb = vec![Rgb565Pixel(0); w * h];
+        sw_window.draw_if_needed(|renderer| {
+            renderer.render(&mut fb, w);
+        });
+
+        let px_luma = |x: usize, y: usize| -> u32 {
+            let p = fb[y * w + x].0;
+            let r = u32::from((p >> 11) & 0x1F) * 255 / 31;
+            let g = u32::from((p >> 5) & 0x3F) * 255 / 63;
+            let b = u32::from(p & 0x1F) * 255 / 31;
+            (2126 * r + 7152 * g + 722 * b) / 10000
+        };
+
+        let mid_x = w / 2;
+        let corner_luma = px_luma(2, 2);
+        let rounded_corner_outer_luma = px_luma(WINDOW_FRAME_MARGIN_PX as usize + 2, WINDOW_FRAME_MARGIN_PX as usize + 2);
+        let rim_luma = px_luma(mid_x, WINDOW_FRAME_MARGIN_PX as usize + 2);
+        let groove_luma = px_luma(
+            mid_x,
+            (WINDOW_FRAME_MARGIN_PX + CHASSIS_OUTER_RIM_WIDTH_PX) as usize + 1,
+        );
+        let face_luma = px_luma(mid_x, WINDOW_FRAME_MARGIN_PX as usize + 18);
+
+        // Window corner and rounded-off chassis corner sit on the dark backdrop (darker than metallic rim).
+        assert!(
+            rim_luma > corner_luma + 25,
+            "metallic outer rim (luma={rim_luma}) should be visibly lighter than dark backdrop (luma={corner_luma})"
+        );
+        assert!(
+            rounded_corner_outer_luma < rim_luma - 15,
+            "chassis top-left corner should be rounded off (luma={rounded_corner_outer_luma} vs rim={rim_luma})"
+        );
+        assert!(
+            groove_luma < rim_luma - 20,
+            "recessed dark groove (luma={groove_luma}) should be darker than metallic rim (luma={rim_luma})"
+        );
+        assert!(
+            face_luma > groove_luma && face_luma < rim_luma,
+            "matte charcoal faceplate (luma={face_luma}) should sit between dark groove ({groove_luma}) and metallic rim ({rim_luma})"
         );
     }
 }
