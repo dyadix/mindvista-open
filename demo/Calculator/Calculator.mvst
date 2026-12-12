@@ -1,0 +1,205 @@
+{
+  "version": "1.3",
+  "uid": "a05c5d8e-a063-4591-bcbb-8fba856dc766",
+  "root": {
+    "mid": "00000000",
+    "title": "Calculator",
+    "type": "Project",
+    "children": [
+      {
+        "node1": {
+          "mid": "00000001",
+          "title": "Programming language: Rust",
+          "type": "Requirement"
+        },
+        "node2": {
+          "mid": "00000002",
+          "title": "Cross-platform",
+          "type": "Requirement"
+        },
+        "node3": {
+          "mid": "00000003",
+          "title": "Basic arithmetic operations",
+          "type": "Requirement"
+        },
+        "node4": {
+          "mid": "00000004",
+          "title": "The UI look",
+          "type": "Data",
+          "link": "file:UI.png"
+        },
+        "node5": {
+          "mid": "00000005",
+          "title": "GUI framework and scaffold project",
+          "type": "Task",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000006",
+                "title": "Use Rust Slint GUI Framework",
+                "type": "Requirement"
+              },
+              "node2": {
+                "mid": "00000007",
+                "title": "Initialize Cargo project with module layout (engine, ui, theme)",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node6": {
+          "mid": "00000008",
+          "title": "Implement core calculator engine and state machine",
+          "type": "Task",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000009",
+                "title": "Implement +, -, ×, ÷ operations with precision and division-by-zero handling",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "0000000a",
+                "title": "Implement ±, %, decimal point (.), clear entry (C), all clear (AC), and repeated \u003d",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node3": {
+                "mid": "0000000b",
+                "title": "Implement expression history and thousands-separated display formatting (e.g. 1,248 × 4 \u003d 4,992)",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node7": {
+          "mid": "0000000c",
+          "title": "Build CALC-01 PRO visual theme and dot-matrix font assets",
+          "type": "Task",
+          "link": "file:UI.png",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "0000000d",
+                "title": "Palette: dark charcoal chassis, dark-teal LCD, cyan dot-matrix digits, orange AC/\u003d, teal operators, slate ±/%/C, off-white digits",
+                "type": "Note",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "0000000e",
+                "title": "Bundle dot-matrix font and define circular button states (normal, hover, pressed)",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node8": {
+          "mid": "0000000f",
+          "title": "Implement calculator UI layout and display widget",
+          "type": "Task",
+          "link": "file:UI.png",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000010",
+                "title": "Build recessed dot-matrix LCD display showing expression and result with muted operators and overflow scaling",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "00000011",
+                "title": "Build 4x5 circular button grid (AC, ±, %, ÷ / 7-9, × / 4-6, - / 1-3, + / 0, ., C, \u003d) and CALC-01 PRO label",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node3": {
+                "mid": "00000012",
+                "title": "Configure cross-platform window size, rounded framing, title, and app icon",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node9": {
+          "mid": "00000013",
+          "title": "Wire UI actions, keyboard shortcuts, and clipboard support",
+          "type": "Task",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000014",
+                "title": "Connect button events to calculator engine and reactive LCD updates",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "00000015",
+                "title": "Add keyboard mappings (0-9, ., +-*/, %, Enter, Backspace, Escape) and copy/paste",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node10": {
+          "mid": "00000016",
+          "title": "Write automated unit and interaction tests",
+          "type": "Task",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000017",
+                "title": "Unit-test arithmetic, chained operations, %, ±, C vs AC, division by zero, and number formatting",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "00000018",
+                "title": "Test end-to-end input sequences including 1,248 × 4 \u003d 4,992",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node11": {
+          "mid": "00000019",
+          "title": "Verify cross-platform builds and document usage",
+          "type": "Task",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "0000001a",
+                "title": "Verify release builds and asset bundling on Linux, macOS, and Windows",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "0000001b",
+                "title": "Add README with build, run, and test instructions",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node12": {
+          "mid": "0000001c",
+          "title": "Commi each step using the format: [mid] \u003cTask name\u003e, also record the change into CHANGELOG.md",
+          "type": "Requirement"
+        }
+      }
+    ]
+  }
+}
