@@ -43,6 +43,7 @@
                 "mid": "00000007",
                 "title": "Initialize Cargo project with module layout (engine, ui, theme)",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
@@ -59,18 +60,21 @@
                 "mid": "00000009",
                 "title": "Implement +, -, ×, ÷ operations with precision and division-by-zero handling",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node2": {
                 "mid": "0000000a",
                 "title": "Implement ±, %, decimal point (.), clear entry (C), all clear (AC), and repeated \u003d",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node3": {
                 "mid": "0000000b",
                 "title": "Implement expression history and thousands-separated display formatting (e.g. 1,248 × 4 \u003d 4,992)",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
@@ -94,6 +98,7 @@
                 "mid": "0000000e",
                 "title": "Bundle dot-matrix font and define circular button states (normal, hover, pressed)",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
@@ -111,18 +116,21 @@
                 "mid": "00000010",
                 "title": "Build recessed dot-matrix LCD display showing expression and result with muted operators and overflow scaling",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node2": {
                 "mid": "00000011",
                 "title": "Build 4x5 circular button grid (AC, ±, %, ÷ / 7-9, × / 4-6, - / 1-3, + / 0, ., C, \u003d) and CALC-01 PRO label",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node3": {
                 "mid": "00000012",
                 "title": "Configure cross-platform window size, rounded framing, title, and app icon",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
@@ -139,12 +147,14 @@
                 "mid": "00000014",
                 "title": "Connect button events to calculator engine and reactive LCD updates",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node2": {
                 "mid": "00000015",
                 "title": "Add keyboard mappings (0-9, ., +-*/, %, Enter, Backspace, Escape) and copy/paste",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
@@ -189,6 +199,7 @@
                 "mid": "0000001b",
                 "title": "Add README with build, run, and test instructions",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
