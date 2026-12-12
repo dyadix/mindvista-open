@@ -2,13 +2,16 @@
 //!
 //! Bridges the compiled `.slint` interface with the Rust `engine` and `theme` modules.
 
+pub mod controller;
 pub mod keypad;
 pub mod lcd;
 pub mod window;
 
 use slint::{ModelRc, VecModel};
 
-use crate::engine::{CalculatorEngine, DisplayState, DisplayToken, DisplayTokenKind};
+pub use crate::ui::controller::{CalculatorController, dispatch_keypad_key};
+
+use crate::engine::{DisplayState, DisplayToken, DisplayTokenKind};
 use crate::ui::keypad::KeypadKey;
 use crate::ui::lcd::LcdPresentation;
 use crate::ui::window::{configure_window, default_window_config};
@@ -77,16 +80,21 @@ pub fn to_slint_token_kind(kind: DisplayTokenKind) -> LcdTokenKind {
     }
 }
 
-/// Converts a slice of engine [`DisplayToken`]s into a Slint [`ModelRc<LcdToken>`].
-pub fn to_slint_tokens(tokens: &[DisplayToken]) -> ModelRc<LcdToken> {
-    let items: Vec<LcdToken> = tokens
+/// Converts a slice of engine [`DisplayToken`]s into a `Vec<LcdToken>` suitable for
+/// updating a Slint [`VecModel<LcdToken>`] in place.
+pub fn to_slint_token_vec(tokens: &[DisplayToken]) -> Vec<LcdToken> {
+    tokens
         .iter()
         .map(|token| LcdToken {
             kind: to_slint_token_kind(token.kind),
             text: token.text.clone().into(),
         })
-        .collect();
-    ModelRc::new(VecModel::from(items))
+        .collect()
+}
+
+/// Converts a slice of engine [`DisplayToken`]s into a Slint [`ModelRc<LcdToken>`].
+pub fn to_slint_tokens(tokens: &[DisplayToken]) -> ModelRc<LcdToken> {
+    ModelRc::new(VecModel::from(to_slint_token_vec(tokens)))
 }
 
 /// Synchronizes the `MainWindow` recessed LCD display properties with an engine [`DisplayState`].
@@ -100,13 +108,17 @@ pub fn apply_display_state(window: &MainWindow, state: &DisplayState) {
     window.set_lcd_is_error(presentation.is_error);
 }
 
+/// Configures `window` and attaches a reactive [`CalculatorController`] that connects
+/// all keypad button events to [`crate::engine::CalculatorEngine`] and live LCD updates.
+pub fn attach_calculator(window: &MainWindow) -> CalculatorController {
+    configure_window(window, &default_window_config());
+    CalculatorController::new(window)
+}
+
 /// Initializes and runs the main calculator window.
 pub fn run() -> Result<(), slint::PlatformError> {
     let window = MainWindow::new()?;
-    let engine = CalculatorEngine::new();
-
-    configure_window(&window, &default_window_config());
-    apply_display_state(&window, engine.display());
+    let _controller = attach_calculator(&window);
 
     window.run()
 }
@@ -114,7 +126,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::Operation;
+    use crate::engine::{CalcError, CalculatorEngine, Operation};
     use crate::theme::{
         APP_ICON_SIZE_PX, CHASSIS_BORDER_RADIUS_PX, CHASSIS_HEIGHT_PX, CHASSIS_WIDTH_PX,
         LCD_FONT_SIZE_INLINE_MIN_PX, LCD_FONT_SIZE_LG_PX, LCD_FONT_SIZE_MIN_PX, MODEL_LABEL,
@@ -441,5 +453,283 @@ mod tests {
             face_luma > groove_luma && face_luma < rim_luma,
             "matte charcoal faceplate (luma={face_luma}) should sit between dark groove ({groove_luma}) and metallic rim ({rim_luma})"
         );
+    }
+
+    fn click_keypad_button(window: &MainWindow, key: KeypadKey) {
+        use crate::theme::{BUTTON_DIAMETER_PX, BUTTON_SPACING_PX};
+        use crate::ui::keypad::button_for_key;
+        use crate::ui::window::keypad_origin_px;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::{ComponentHandle, LogicalPosition};
+
+        let spec = button_for_key(key);
+        let (keypad_origin_x, keypad_origin_y) = keypad_origin_px();
+        let cell_pitch = BUTTON_DIAMETER_PX + BUTTON_SPACING_PX;
+        let pos = LogicalPosition::new(
+            keypad_origin_x + spec.col as f32 * cell_pitch + BUTTON_DIAMETER_PX / 2.0,
+            keypad_origin_y + spec.row as f32 * cell_pitch + BUTTON_DIAMETER_PX / 2.0,
+        );
+
+        window.window().dispatch_event(WindowEvent::PointerMoved { position: pos });
+        window.window().dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        window.window().dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+    }
+
+    #[test]
+    fn pointer_button_clicks_drive_engine_and_reactively_update_lcd_and_pixels() {
+        use slint::ComponentHandle;
+        use slint::platform::software_renderer::Rgb565Pixel;
+
+        init_headless_platform();
+
+        let window = MainWindow::new().expect("MainWindow should instantiate headlessly");
+        let controller = attach_calculator(&window);
+        window.show().expect("headless window show should succeed");
+
+        let sw_window = LAST_SOFTWARE_WINDOW
+            .with(|slot| slot.borrow().clone())
+            .expect("software window should be captured");
+
+        let w = WINDOW_WIDTH_PX as usize;
+        let h = WINDOW_HEIGHT_PX as usize;
+        let mut initial_fb = vec![Rgb565Pixel(0); w * h];
+        assert!(sw_window.draw_if_needed(|renderer| {
+            renderer.render(&mut initial_fb, w);
+        }));
+
+        // Initial LCD state pushed immediately upon attach.
+        assert_eq!(controller.update_count(), 1);
+        assert_eq!(window.get_display_text().as_str(), "0");
+        assert_eq!(window.get_lcd_value_text().as_str(), "0");
+        assert_eq!(window.get_lcd_tokens().row_count(), 1);
+        assert!(!window.get_lcd_is_error());
+        assert!(!window.get_lcd_is_stacked());
+
+        // Execute 1,248 × 4 = 4,992 purely via pointer clicks on circular buttons.
+        let steps: &[(KeypadKey, &str, &str)] = &[
+            (KeypadKey::Digit1, "1", "1"),
+            (KeypadKey::Digit2, "12", "12"),
+            (KeypadKey::Digit4, "124", "124"),
+            (KeypadKey::Digit8, "1,248", "1,248"),
+            (KeypadKey::Multiply, "1,248 ×", "1,248"),
+            (KeypadKey::Digit4, "1,248 × 4", "4"),
+            (KeypadKey::Equals, "1,248 × 4 = 4,992", "4,992"),
+        ];
+
+        for &(key, expected_line, expected_value) in steps {
+            click_keypad_button(&window, key);
+            assert_eq!(window.get_display_text().as_str(), expected_line);
+            assert_eq!(window.get_lcd_value_text().as_str(), expected_value);
+        }
+
+        // Verify styled token stream and inline scaling after reactive update.
+        let tokens = window.get_lcd_tokens();
+        assert_eq!(tokens.row_count(), 5);
+        assert_eq!(tokens.row_data(0).unwrap().kind, LcdTokenKind::Number);
+        assert_eq!(tokens.row_data(0).unwrap().text.as_str(), "1,248");
+        assert_eq!(tokens.row_data(1).unwrap().kind, LcdTokenKind::Operator);
+        assert_eq!(tokens.row_data(1).unwrap().text.as_str(), "×");
+        assert_eq!(tokens.row_data(2).unwrap().kind, LcdTokenKind::Number);
+        assert_eq!(tokens.row_data(2).unwrap().text.as_str(), "4");
+        assert_eq!(tokens.row_data(3).unwrap().kind, LcdTokenKind::Operator);
+        assert_eq!(tokens.row_data(3).unwrap().text.as_str(), "=");
+        assert_eq!(tokens.row_data(4).unwrap().kind, LcdTokenKind::Number);
+        assert_eq!(tokens.row_data(4).unwrap().text.as_str(), "4,992");
+        assert!(!window.get_lcd_is_stacked());
+        assert!(window.get_lcd_active_font_size() < LCD_FONT_SIZE_LG_PX);
+        assert!(window.get_lcd_active_font_size() >= LCD_FONT_SIZE_INLINE_MIN_PX);
+
+        // Verify the reactive LCD update triggered a real Slint repaint with changed LCD pixels.
+        let mut updated_fb = vec![Rgb565Pixel(0); w * h];
+        assert!(
+            sw_window.draw_if_needed(|renderer| {
+                renderer.render(&mut updated_fb, w);
+            }),
+            "reactive LCD updates should mark the Slint window dirty for repaint"
+        );
+        assert_ne!(
+            initial_fb, updated_fb,
+            "rendered framebuffer should reflect the updated LCD equation `1,248 × 4 = 4,992`"
+        );
+    }
+
+    #[test]
+    fn wired_buttons_handle_all_operations_functions_errors_and_stacked_overflow_reactively() {
+        use slint::ComponentHandle;
+
+        init_headless_platform();
+
+        let window = MainWindow::new().expect("MainWindow should instantiate headlessly");
+        let controller = attach_calculator(&window);
+        window.show().expect("headless window show should succeed");
+
+        // Chained arithmetic and operator replacement: 10 + -> - 4 = 6, then repeated = -> 2
+        for key in [
+            KeypadKey::Digit1,
+            KeypadKey::Digit0,
+            KeypadKey::Add,
+            KeypadKey::Subtract,
+            KeypadKey::Digit4,
+            KeypadKey::Equals,
+        ] {
+            click_keypad_button(&window, key);
+        }
+        assert_eq!(window.get_display_text().as_str(), "10 - 4 = 6");
+        assert_eq!(window.get_lcd_value_text().as_str(), "6");
+
+        click_keypad_button(&window, KeypadKey::Equals);
+        assert_eq!(window.get_display_text().as_str(), "6 - 4 = 2");
+
+        // Decimal, duplicate decimal no-op, sign toggle, percent, Clear Entry vs All Clear.
+        click_keypad_button(&window, KeypadKey::AllClear);
+        assert_eq!(window.get_display_text().as_str(), "0");
+
+        let count_before_noop = controller.update_count();
+        click_keypad_button(&window, KeypadKey::ToggleSign); // ± on 0 is a no-op
+        window.invoke_key_pressed(CalcKey::None); // CalcKey::None is a no-op
+        assert_eq!(
+            controller.update_count(),
+            count_before_noop,
+            "no-op button events should not push redundant LCD updates"
+        );
+
+        click_keypad_button(&window, KeypadKey::Digit3);
+        click_keypad_button(&window, KeypadKey::Decimal);
+        let count_after_dot = controller.update_count();
+        click_keypad_button(&window, KeypadKey::Decimal); // duplicate decimal is a no-op
+        assert_eq!(controller.update_count(), count_after_dot);
+        click_keypad_button(&window, KeypadKey::Digit5);
+        click_keypad_button(&window, KeypadKey::ToggleSign);
+        assert_eq!(window.get_display_text().as_str(), "-3.5");
+
+        // 200 + 10 % = 220
+        for key in [
+            KeypadKey::AllClear,
+            KeypadKey::Digit2,
+            KeypadKey::Digit0,
+            KeypadKey::Digit0,
+            KeypadKey::Add,
+            KeypadKey::Digit1,
+            KeypadKey::Digit0,
+            KeypadKey::Percent,
+        ] {
+            click_keypad_button(&window, key);
+        }
+        assert_eq!(window.get_display_text().as_str(), "200 + 20");
+        click_keypad_button(&window, KeypadKey::Equals);
+        assert_eq!(window.get_display_text().as_str(), "200 + 20 = 220");
+
+        // Clear Entry preserves pending operation: 12 + 99 C 5 = 17
+        for key in [
+            KeypadKey::AllClear,
+            KeypadKey::Digit1,
+            KeypadKey::Digit2,
+            KeypadKey::Add,
+            KeypadKey::Digit9,
+            KeypadKey::Digit9,
+            KeypadKey::ClearEntry,
+            KeypadKey::Digit5,
+            KeypadKey::Equals,
+        ] {
+            click_keypad_button(&window, key);
+        }
+        assert_eq!(window.get_display_text().as_str(), "12 + 5 = 17");
+
+        // Division by zero reactively switches LCD into error state; operators are ignored; digit recovers.
+        for key in [
+            KeypadKey::AllClear,
+            KeypadKey::Digit8,
+            KeypadKey::Divide,
+            KeypadKey::Digit0,
+            KeypadKey::Equals,
+        ] {
+            click_keypad_button(&window, key);
+        }
+        assert!(window.get_lcd_is_error());
+        assert!(!window.get_lcd_is_stacked());
+        assert_eq!(window.get_display_text().as_str(), "Error");
+        assert_eq!(
+            window.get_lcd_tokens().row_data(0).unwrap().kind,
+            LcdTokenKind::Error
+        );
+        assert_eq!(
+            controller.read_engine(|e| e.error()),
+            Some(CalcError::DivisionByZero)
+        );
+
+        let error_update_count = controller.update_count();
+        click_keypad_button(&window, KeypadKey::Add);
+        assert_eq!(controller.update_count(), error_update_count);
+
+        click_keypad_button(&window, KeypadKey::Digit7);
+        assert!(!window.get_lcd_is_error());
+        assert_eq!(window.get_display_text().as_str(), "7");
+
+        // Long multiplication reactively enters two-line stacked mode via button clicks,
+        // and AC reactively returns to unstacked full-size "0".
+        click_keypad_button(&window, KeypadKey::AllClear);
+        for key in [
+            KeypadKey::Digit1,
+            KeypadKey::Digit2,
+            KeypadKey::Digit3,
+            KeypadKey::Digit4,
+            KeypadKey::Digit5,
+            KeypadKey::Digit6,
+            KeypadKey::Digit7,
+            KeypadKey::Digit8,
+            KeypadKey::Digit9,
+            KeypadKey::Digit0,
+            KeypadKey::Digit1,
+            KeypadKey::Digit2,
+            KeypadKey::Multiply,
+            KeypadKey::Digit9,
+            KeypadKey::Digit8,
+            KeypadKey::Digit7,
+            KeypadKey::Digit6,
+            KeypadKey::Digit5,
+            KeypadKey::Digit4,
+            KeypadKey::Digit3,
+            KeypadKey::Digit2,
+            KeypadKey::Digit1,
+            KeypadKey::Equals,
+        ] {
+            click_keypad_button(&window, key);
+        }
+        assert!(
+            window.get_lcd_is_stacked(),
+            "very long button-entered equation should reactively stack on two LCD lines"
+        );
+        assert_eq!(window.get_lcd_expression_tokens().row_count(), 4);
+        assert!(window.get_lcd_stacked_value_font_size() >= LCD_FONT_SIZE_MIN_PX);
+
+        click_keypad_button(&window, KeypadKey::AllClear);
+        assert!(!window.get_lcd_is_stacked());
+        assert_eq!(window.get_display_text().as_str(), "0");
+        assert!((window.get_lcd_active_font_size() - LCD_FONT_SIZE_LG_PX).abs() < 0.01);
+    }
+
+    #[test]
+    fn controller_update_engine_syncs_lcd_and_handles_dropped_window_gracefully() {
+        init_headless_platform();
+
+        let window = MainWindow::new().expect("MainWindow should instantiate headlessly");
+        let controller = attach_calculator(&window);
+
+        controller.update_engine(|engine| {
+            engine.input_value("1234.5".parse().expect("valid decimal"));
+        });
+        assert_eq!(window.get_display_text().as_str(), "1,234.5");
+        assert_eq!(window.get_lcd_value_text().as_str(), "1,234.5");
+
+        // Dropping the window leaves the controller's weak handle safely inert.
+        drop(window);
+        assert!(!controller.handle_key(KeypadKey::Digit9));
+        assert!(!controller.sync_lcd());
     }
 }
