@@ -28,6 +28,17 @@ pub const APP_ICON_SVG_PATH: &str = "assets/icons/calc01-pro.svg";
 /// Intrinsic square pixel dimension of the bundled PNG app icon.
 pub const APP_ICON_SIZE_PX: u32 = 256;
 
+/// Freedesktop / XDG application identifier used on Linux Wayland (`xdg_toplevel.set_app_id`),
+/// X11 (`WM_CLASS`), and `.desktop` entry matching (`calc01-pro.desktop`).
+pub const LINUX_APP_ID: &str = "calc01-pro";
+
+/// Freedesktop icon theme name installed under `icons/hicolor/*/apps/calc01-pro.{svg,png}`
+/// and referenced by `assets/linux/calc01-pro.desktop`.
+pub const LINUX_ICON_NAME: &str = "calc01-pro";
+
+/// Repository-relative path to the Freedesktop `.desktop` entry for Linux integration.
+pub const LINUX_DESKTOP_ENTRY_PATH: &str = "assets/linux/calc01-pro.desktop";
+
 /// Hex color constants matching the CALC-01 PRO visual specification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {

@@ -7,6 +7,7 @@ pub mod controller;
 pub mod keyboard;
 pub mod keypad;
 pub mod lcd;
+pub mod linux_icon;
 pub mod window;
 
 use slint::{ModelRc, VecModel};

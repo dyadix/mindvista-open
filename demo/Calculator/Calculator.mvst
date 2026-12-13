@@ -224,7 +224,8 @@
                     "node1": {
                       "mid": "0000001f",
                       "title": "Make sure the app icon is used on Linux",
-                      "type": "Task"
+                      "type": "Task",
+                      "status": "Ready"
                     },
                     "node2": {
                       "mid": "00000020",

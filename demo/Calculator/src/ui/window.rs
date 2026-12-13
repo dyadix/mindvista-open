@@ -9,8 +9,8 @@ use slint::{ComponentHandle, LogicalSize};
 use crate::theme::{
     APP_ICON_SIZE_PX, CHASSIS_BORDER_RADIUS_PX, CHASSIS_HEIGHT_PX, CHASSIS_PADDING_TOP_PX,
     CHASSIS_PADDING_X_PX, CHASSIS_WIDTH_PX, LABEL_TO_KEYPAD_SPACING_PX, LCD_HEIGHT_PX,
-    LCD_TO_LABEL_SPACING_PX, MODEL_LABEL, MODEL_LABEL_ROW_HEIGHT_PX, WINDOW_FRAME_MARGIN_PX,
-    WINDOW_HEIGHT_PX, WINDOW_TITLE, WINDOW_WIDTH_PX,
+    LCD_TO_LABEL_SPACING_PX, LINUX_APP_ID, LINUX_ICON_NAME, MODEL_LABEL, MODEL_LABEL_ROW_HEIGHT_PX,
+    WINDOW_FRAME_MARGIN_PX, WINDOW_HEIGHT_PX, WINDOW_TITLE, WINDOW_WIDTH_PX,
 };
 use crate::ui::MainWindow;
 
@@ -21,6 +21,10 @@ pub struct WindowConfig {
     pub title: &'static str,
     /// Model identifier badge displayed on the calculator face.
     pub model_label: &'static str,
+    /// XDG Application ID used on Linux Wayland (`app_id`) and X11 (`WM_CLASS`).
+    pub xdg_app_id: &'static str,
+    /// Freedesktop icon theme name (`calc01-pro`) used on Linux desktop environments.
+    pub icon_name: &'static str,
     /// Fixed logical width of the desktop window (in logical px).
     pub width_px: f32,
     /// Fixed logical height of the desktop window (in logical px).
@@ -44,6 +48,8 @@ pub const fn default_window_config() -> WindowConfig {
     WindowConfig {
         title: WINDOW_TITLE,
         model_label: MODEL_LABEL,
+        xdg_app_id: LINUX_APP_ID,
+        icon_name: LINUX_ICON_NAME,
         width_px: WINDOW_WIDTH_PX,
         height_px: WINDOW_HEIGHT_PX,
         chassis_width_px: CHASSIS_WIDTH_PX,
@@ -67,18 +73,23 @@ pub const fn keypad_origin_px() -> (f32, f32) {
     (x, y)
 }
 
-/// Applies the canonical cross-platform window title, model label, and logical size
-/// to a [`MainWindow`] instance.
+/// Applies the canonical cross-platform window title, model label, XDG application ID,
+/// Linux Wayland toplevel icon hook, and logical size to a [`MainWindow`] instance.
 ///
 /// The embedded PNG app icon (`assets/icons/calc01-pro.png`) is bound declaratively via
-/// `MainWindow.window-icon` -> `Window.icon` in `ui/app.slint` so it is compiled into
-/// the binary on Linux, macOS, and Windows.
+/// `MainWindow.window-icon` -> `Window.icon` in `ui/app.slint` (covering Windows, macOS,
+/// and Linux X11 `_NET_WM_ICON`). On Linux, `slint::set_xdg_app_id` additionally binds
+/// Wayland `app_id` / X11 `WM_CLASS` to `calc01-pro` for `.desktop` & icon-theme lookup,
+/// and `install_wayland_toplevel_icon` publishes the embedded icon over
+/// `xdg-toplevel-icon-v1` so Wayland compositors display it even before installation.
 pub fn configure_window(window: &MainWindow, config: &WindowConfig) {
+    let _ = slint::set_xdg_app_id(config.xdg_app_id);
     window.set_window_title(config.title.into());
     window.set_model_label(config.model_label.into());
     window
         .window()
         .set_size(LogicalSize::new(config.width_px, config.height_px));
+    crate::ui::linux_icon::install_wayland_toplevel_icon(window, config.icon_name);
 }
 
 #[cfg(test)]
@@ -111,6 +122,8 @@ mod tests {
 
         assert_eq!(cfg.title, "CALC-01 PRO");
         assert_eq!(cfg.model_label, "CALC-01 PRO");
+        assert_eq!(cfg.xdg_app_id, LINUX_APP_ID);
+        assert_eq!(cfg.icon_name, LINUX_ICON_NAME);
         assert!(!cfg.resizable);
         assert_eq!(cfg.icon_size_px, 256);
 

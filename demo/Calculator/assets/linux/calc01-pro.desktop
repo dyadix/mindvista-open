@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=CALC-01 PRO
+GenericName=Calculator
+Comment=Cross-platform dot-matrix desktop calculator
+Exec=calculator
+Icon=calc01-pro
+Terminal=false
+Categories=Utility;Calculator;
+Keywords=calculator;math;arithmetic;calc;
+StartupNotify=true
+StartupWMClass=calc01-pro

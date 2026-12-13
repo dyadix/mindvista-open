@@ -8,5 +8,12 @@ description = "Cross-platform CALC-01 PRO desktop calculator built with Rust and
 arboard = { version = "3.7", default-features = false }
 slint = "1.19"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+slint = { version = "1.19", features = ["unstable-winit-030"] }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
 [build-dependencies]
 slint-build = "1.19"

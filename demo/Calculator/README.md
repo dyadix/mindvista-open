@@ -43,6 +43,11 @@ cargo build --release
 ### Bundled Assets & Platform Binaries
 
 - `build.rs` compiles `ui/app.slint` with `EmbedResourcesKind::EmbedFiles`, embedding the custom dot-matrix font (`assets/fonts/Calc01DotMatrix.ttf`) and window icon (`assets/icons/calc01-pro.png`) directly into the compiled binary. No external asset directory is required at runtime.
+- On **Linux**, the application sets the XDG application ID (`calc01-pro`) for Wayland `app_id` and X11 `WM_CLASS`, embeds the PNG window icon for X11 (`_NET_WM_ICON`), and publishes the embedded icon over the Wayland `xdg-toplevel-icon-v1` protocol (supported by KDE Plasma 6, GNOME 48+, etc.) so the app icon renders even when launched directly via `cargo run`. For launcher integration and Wayland compositors without `xdg-toplevel-icon-v1`, install the Freedesktop `.desktop` entry and hicolor icons with:
+  ```bash
+  ./scripts/install-linux-desktop.sh
+  ```
+  (Use `./scripts/install-linux-desktop.sh --uninstall` to remove them, or pass `--data-dir` / `--exec` to customize paths.)
 - On **Windows**, release builds enable `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` so the calculator launches as a native GUI application without spawning a console window.
 - Output binaries are located at:
   - Debug: `target/debug/calculator` (`target\debug\calculator.exe` on Windows)
@@ -113,10 +118,14 @@ Calculator/
 ├── assets/
 │   ├── fonts/
 │   │   └── Calc01DotMatrix.ttf # Bundled dot-matrix TrueType font
-│   └── icons/
-│       ├── calc01-pro.png      # Embedded runtime window icon
-│       ├── calc01-pro.ico      # Windows icon asset
-│       └── calc01-pro.svg      # Vector source icon
+│   ├── icons/
+│   │   ├── calc01-pro.png      # Embedded runtime window icon
+│   │   ├── calc01-pro.ico      # Windows icon asset
+│   │   └── calc01-pro.svg      # Vector source icon
+│   └── linux/
+│       └── calc01-pro.desktop  # Freedesktop desktop entry (Icon/StartupWMClass=calc01-pro)
+├── scripts/
+│   └── install-linux-desktop.sh # User-space Linux .desktop and hicolor icon installer
 ├── ui/
 │   ├── app.slint               # MainWindow, FocusScope, and top-level layout
 │   ├── theme.slint             # CALC-01 PRO color palette and typography tokens
