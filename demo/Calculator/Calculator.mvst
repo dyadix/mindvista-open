@@ -209,6 +209,33 @@
           "mid": "0000001c",
           "title": "Commi each step using the format: [mid] \u003cTask name\u003e, also record the change into CHANGELOG.md",
           "type": "Requirement"
+        },
+        "node13": {
+          "mid": "0000001d",
+          "title": "OS Integration",
+          "type": "Goal",
+          "children": [
+            {
+              "node1": {
+                "mid": "0000001e",
+                "title": "Linux",
+                "children": [
+                  {
+                    "node1": {
+                      "mid": "0000001f",
+                      "title": "Make sure the app icon is used on Linux",
+                      "type": "Task"
+                    },
+                    "node2": {
+                      "mid": "00000020",
+                      "title": "Create a .deb application package for independent installation",
+                      "type": "Task"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
         }
       }
     ]
