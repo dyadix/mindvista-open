@@ -1,3 +1,4 @@
+use macroquad::miniquad::conf::{LinuxBackend, LinuxX11Gl, Platform};
 use macroquad::prelude::*;
 
 use brickwall_game::game::{
@@ -7,15 +8,50 @@ use brickwall_game::game::{
 use brickwall_game::physics::Vec2 as SimVec2;
 use brickwall_game::render;
 
+const SMOKE_FRAMES_ENV: &str = "BRICKWALL_SMOKE_FRAMES";
+
+fn env_var_non_empty(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty())
+}
+
+fn preferred_linux_backend(has_x11_display: bool, has_wayland_display: bool) -> LinuxBackend {
+    // Prefer X11 when DISPLAY is available (most mature miniquad Linux backend),
+    // and select Wayland first on pure Wayland sessions where DISPLAY is unset
+    // (avoiding miniquad 0.4's panic on XOpenDisplay() when libX11 is installed).
+    if has_x11_display {
+        LinuxBackend::X11WithWaylandFallback
+    } else if has_wayland_display {
+        LinuxBackend::WaylandWithX11Fallback
+    } else {
+        LinuxBackend::X11WithWaylandFallback
+    }
+}
+
 fn window_conf() -> Conf {
+    let linux_backend = preferred_linux_backend(
+        env_var_non_empty("DISPLAY"),
+        env_var_non_empty("WAYLAND_DISPLAY"),
+    );
+
     Conf {
         window_title: "Brickwall Game".to_owned(),
         window_width: VIRTUAL_WIDTH as i32,
         window_height: VIRTUAL_HEIGHT as i32,
         window_resizable: true,
         high_dpi: true,
+        platform: Platform {
+            linux_backend,
+            linux_x11_gl: LinuxX11Gl::GLXWithEGLFallback,
+            linux_wm_class: "brickwall-game",
+            ..Default::default()
+        },
         ..Default::default()
     }
+}
+
+fn parse_smoke_frames(raw: Option<&str>) -> Option<u32> {
+    raw.and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&frames| frames > 0)
 }
 
 fn read_desktop_input(viewport: &VirtualViewport) -> InputState {
@@ -40,6 +76,12 @@ fn read_desktop_input(viewport: &VirtualViewport) -> InputState {
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    // Desktop-only (Linux/Windows/macOS): disable touch-to-mouse emulation.
+    simulate_mouse_with_touch(false);
+
+    let smoke_frames = parse_smoke_frames(std::env::var(SMOKE_FRAMES_ENV).ok().as_deref());
+    let mut rendered_frames: u32 = 0;
+
     let mut state = GameState::new();
     let mut timestep = FixedTimestep::default();
     let mut input_latch = InputLatch::default();
@@ -57,5 +99,60 @@ async fn main() {
 
         render::render_frame(&state, &viewport);
         next_frame().await;
+
+        rendered_frames = rendered_frames.saturating_add(1);
+        if let Some(limit) = smoke_frames
+            && rendered_frames >= limit
+        {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_conf_uses_cross_platform_desktop_defaults() {
+        let conf = window_conf();
+        assert_eq!(conf.window_title, "Brickwall Game");
+        assert_eq!(conf.window_width, VIRTUAL_WIDTH as i32);
+        assert_eq!(conf.window_height, VIRTUAL_HEIGHT as i32);
+        assert!(conf.window_resizable);
+        assert!(conf.high_dpi);
+        assert!(!conf.fullscreen);
+        assert_eq!(conf.platform.linux_x11_gl, LinuxX11Gl::GLXWithEGLFallback);
+        assert_eq!(conf.platform.linux_wm_class, "brickwall-game");
+    }
+
+    #[test]
+    fn linux_backend_selection_supports_x11_and_pure_wayland_sessions() {
+        assert_eq!(
+            preferred_linux_backend(true, false),
+            LinuxBackend::X11WithWaylandFallback
+        );
+        assert_eq!(
+            preferred_linux_backend(true, true),
+            LinuxBackend::X11WithWaylandFallback
+        );
+        assert_eq!(
+            preferred_linux_backend(false, true),
+            LinuxBackend::WaylandWithX11Fallback
+        );
+        assert_eq!(
+            preferred_linux_backend(false, false),
+            LinuxBackend::X11WithWaylandFallback
+        );
+    }
+
+    #[test]
+    fn smoke_frames_parser_accepts_only_positive_integers() {
+        assert_eq!(parse_smoke_frames(None), None);
+        assert_eq!(parse_smoke_frames(Some("")), None);
+        assert_eq!(parse_smoke_frames(Some("0")), None);
+        assert_eq!(parse_smoke_frames(Some("-3")), None);
+        assert_eq!(parse_smoke_frames(Some("abc")), None);
+        assert_eq!(parse_smoke_frames(Some(" 5 ")), Some(5));
     }
 }
