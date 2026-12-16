@@ -1,0 +1,8 @@
+[package]
+name = "brickwall_game"
+version = "0.1.0"
+edition = "2024"
+description = "Cross-platform desktop brick-breaker arcade game built with Rust and Macroquad"
+
+[dependencies]
+macroquad = "0.4"
