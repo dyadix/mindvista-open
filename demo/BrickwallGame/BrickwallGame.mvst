@@ -1,0 +1,312 @@
+{
+  "version": "1.3",
+  "uid": "577606e4-9d52-483a-a438-9142b1d090b7",
+  "root": {
+    "mid": "00000000",
+    "title": "Brickwall Game",
+    "type": "Project",
+    "children": [
+      {
+        "node1": {
+          "mid": "00000001",
+          "title": "Programming language: Rust",
+          "type": "Requirement"
+        },
+        "node2": {
+          "mid": "00000002",
+          "title": "GUI Framework",
+          "type": "Requirement",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000006",
+                "title": "Macroquad (2D Rust game framework)",
+                "type": "Requirement",
+                "children": [
+                  {
+                    "node1": {
+                      "mid": "00000007",
+                      "title": "Fits real-time 60 FPS arcade gameplay (ball physics, collisions, responsive paddle input, falling power-ups)",
+                      "type": "Note",
+                      "crafted_by": "agent"
+                    },
+                    "node2": {
+                      "mid": "00000008",
+                      "title": "Simple start: built-in 2D primitives and text allow a clean minimal UI first without heavy visual effects",
+                      "type": "Note",
+                      "crafted_by": "agent"
+                    },
+                    "node3": {
+                      "mid": "00000009",
+                      "title": "Scales toward Screenshot.jpeg: supports sprites/textures, custom shaders (glow/trails), particle effects, and audio",
+                      "type": "Note",
+                      "crafted_by": "agent"
+                    },
+                    "node4": {
+                      "mid": "0000000a",
+                      "title": "Lightweight workflow: minimal boilerplate, fast Rust compile times, cross-platform (Linux/Windows/macOS/WASM)",
+                      "type": "Note",
+                      "crafted_by": "agent"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "node4": {
+          "mid": "0000000b",
+          "title": "Cross-platform",
+          "type": "Requirement"
+        },
+        "node3": {
+          "mid": "00000003",
+          "title": "Screenshot",
+          "type": "Data",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000004",
+                "title": "`Screenshot.jpeg`",
+                "type": "Data",
+                "link": "file:Screenshot.jpeg"
+              },
+              "node2": {
+                "mid": "00000005",
+                "title": "The UI can be simplified initially to skip too many visual effects",
+                "type": "Note"
+              }
+            }
+          ]
+        },
+        "node5": {
+          "mid": "0000000c",
+          "title": "Project scaffolding \u0026 cross-platform Macroquad setup",
+          "type": "Step",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "0000000d",
+                "title": "Initialize Cargo project with Macroquad dependency and modular structure (game state, physics, levels, power-ups, rendering/HUD)",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "0000000e",
+                "title": "Set up virtual 16:9 playfield coordinate system with aspect-ratio letterboxing and fixed-timestep simulation loop",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node3": {
+                "mid": "0000000f",
+                "title": "Verify native Macroquad window startup and keep dependencies compatible across Linux, Windows, macOS",
+                "type": "Task"
+              }
+            }
+          ]
+        },
+        "node6": {
+          "mid": "00000010",
+          "title": "Core gameplay mechanics: playfield, paddle, ball \u0026 collisions",
+          "type": "Step",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000011",
+                "title": "Implement bounded playfield walls (left, right, top, bottom miss zone) and responsive paddle control (keyboard and mouse/pointer)",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "00000012",
+                "title": "Implement ball serve/launch from paddle, wall reflection, hit-offset paddle bounce angles, speed clamping, and anti-stuck safeguards",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node3": {
+                "mid": "00000013",
+                "title": "Implement sub-stepped circle-vs-AABB collision detection and resolution against bricks to avoid high-speed tunneling",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node7": {
+          "mid": "00000014",
+          "title": "Brick types, staggered wall layout \u0026 sector progression",
+          "type": "Step",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000015",
+                "title": "Define brick types based on Screenshot.jpeg (standard terracotta 1-HP, reinforced stone multi-HP with cracked state, riveted metal high-HP, indestructible steel grate)",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "00000016",
+                "title": "Implement staggered running-bond brick wall layout and data-driven sector/level definitions (starting with SECTOR 03-B // BRICK FABRICATION style layouts)",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node3": {
+                "mid": "00000017",
+                "title": "Track destructible brick progress percentage and handle sector clear / next-level transitions",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node8": {
+          "mid": "00000018",
+          "title": "Scoring, combo multiplier, system integrity \u0026 game states",
+          "type": "Step",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000019",
+                "title": "Implement brick point values, combo multiplier (COMBO xN) on consecutive hits, and cross-platform high-score persistence",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "0000001a",
+                "title": "Implement System Integrity lives counter (3 lives, ball-loss reset, game-over trigger)",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node3": {
+                "mid": "0000001b",
+                "title": "Implement game state machine: Title/Start, Serving, Playing, Paused, Sector Clear, and Game Over with restart",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node9": {
+          "mid": "0000001c",
+          "title": "Falling power-ups \u0026 active paddle modules",
+          "type": "Step",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "0000001d",
+                "title": "Implement power-up drop spawning from broken bricks, falling motion, and paddle collection",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "0000001e",
+                "title": "Implement timed/stacked module effects (OVERSIZED [BEAM] wider paddle, LASER [EXT] paddle blaster, bonus score/multiplier, multi-ball or integrity repair)",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node10": {
+          "mid": "0000001f",
+          "title": "Simplified initial UI \u0026 HUD rendering",
+          "type": "Step",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000020",
+                "title": "Render playfield grid, staggered color-coded bricks with simple damage cues, paddle, ball, lasers, and pickup icons using Macroquad 2D primitives",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "00000021",
+                "title": "Render HUD matching Screenshot.jpeg layout: Score \u0026 High Score (top-left), Sector title \u0026 progress bar (top-center), System Integrity icons (top-right), Combo box (right), and Active Modules bar (bottom-right)",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node3": {
+                "mid": "00000022",
+                "title": "Render clean minimal overlays for Title/Start, Pause, Sector Clear, and Game Over screens",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node11": {
+          "mid": "00000023",
+          "title": "Automated tests \u0026 cross-platform verification",
+          "type": "Step",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000024",
+                "title": "Write unit tests for pure game logic (collisions, brick durability, scoring/combo, power-up timers, level parsing) decoupled from rendering",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "00000025",
+                "title": "Verify desktop build/run, document cross-platform build instructions (Linux/Windows/macOS and optional WASM), and check window resizing behavior",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node12": {
+          "mid": "00000026",
+          "title": "Visual polish, industrial effects \u0026 audio (post-MVP)",
+          "type": "Task",
+          "crafted_by": "agent",
+          "children": [
+            {
+              "node1": {
+                "mid": "00000027",
+                "title": "Add particle effects and impact feedback (brick debris, sparks, ball glow trail, floating +200 / IMPACT // CRUSH popups, subtle screen shake)",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node2": {
+                "mid": "00000028",
+                "title": "Replace primitive shapes with industrial sprites/textures (metallic frame, pipes, textured bricks, pilot SYS // ACTIVE badge) and glow shaders",
+                "type": "Task",
+                "crafted_by": "agent"
+              },
+              "node3": {
+                "mid": "00000029",
+                "title": "Add arcade sound effects (bounce, brick crack/break, laser fire, power-up pickup) and optional background audio with mute toggle",
+                "type": "Task",
+                "crafted_by": "agent"
+              }
+            }
+          ]
+        },
+        "node13": {
+          "mid": "0000002a",
+          "title": "Supported desktop only (Linux/Windows/macOS), no touch controls",
+          "type": "Requirement"
+        },
+        "node14": {
+          "mid": "0000002b",
+          "title": "The falling pickups in Screenshot.jpeg (gear, battery cell, star coin, winged bolt) have specific desired effects, use standard arcade power-ups instead.",
+          "type": "Requirement"
+        },
+        "node15": {
+          "mid": "0000002c",
+          "title": "Decomposition summary: broke Brickwall Game down into 7 ordered implementation steps, a post-MVP visual/audio polish task, and 2 design questions based on Screenshot.jpeg and the Rust + Macroquad + Cross-platform requirements. No source files were created or modified.",
+          "type": "Note",
+          "crafted_by": "agent"
+        }
+      }
+    ]
+  }
+}
