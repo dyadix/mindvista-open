@@ -255,9 +255,8 @@
               },
               "node2": {
                 "mid": "00000025",
-                "title": "Verify desktop build/run, document cross-platform build instructions (Linux/Windows/macOS and optional WASM), and check window resizing behavior",
-                "type": "Task",
-                "crafted_by": "agent"
+                "title": "Verify desktop build/run, document cross-platform build instructions (Linux/Windows/macOS), and check window resizing behavior",
+                "type": "Task"
               }
             }
           ]
@@ -305,6 +304,11 @@
           "title": "Decomposition summary: broke Brickwall Game down into 7 ordered implementation steps, a post-MVP visual/audio polish task, and 2 design questions based on Screenshot.jpeg and the Rust + Macroquad + Cross-platform requirements. No source files were created or modified.",
           "type": "Note",
           "crafted_by": "agent"
+        },
+        "node16": {
+          "mid": "0000002d",
+          "title": "Commit every task\u0027s changes with the message:\n```\n[\u003cmid\u003e] \u003cTask name\u003e\n\n\u003cShort description\u003e\n```",
+          "type": "Requirement"
         }
       }
     ]
