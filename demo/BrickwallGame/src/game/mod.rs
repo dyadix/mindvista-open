@@ -1,5 +1,14 @@
 //! Top-level game state, entities, desktop input snapshot, and simulation facade.
 
+pub mod timestep;
+pub mod viewport;
+
+pub use timestep::{
+    DEFAULT_MAX_FRAME_DT, DEFAULT_MAX_STEPS_PER_FRAME, FIXED_TIMESTEP_DT, FIXED_TIMESTEP_HZ,
+    FixedTimestep, InputLatch,
+};
+pub use viewport::{VIRTUAL_ASPECT_RATIO, VirtualViewport};
+
 use crate::levels::{Brick, SectorDefinition, SectorProgress};
 use crate::physics::{PlayfieldBounds, Rect, Vec2};
 use crate::powerups::{ActiveModules, FallingPowerUp};
