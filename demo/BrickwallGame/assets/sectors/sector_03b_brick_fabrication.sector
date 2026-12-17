@@ -1,0 +1,27 @@
+# Brickwall Game Sector Definition
+# Primary industrial masonry layout inspired by Screenshot.jpeg.
+# Symbols:
+#   T = Terracotta (1 HP)
+#   S = Reinforced Stone (2 HP, cracked state)
+#   M = Riveted Metal (3 HP, cracked & heavily cracked states)
+#   G = Steel Grate (indestructible)
+#   . = Empty cell
+
+code: SECTOR 03-B
+title: BRICK FABRICATION
+style: running_bond
+columns: 11
+brick_height: 34
+gap_x: 4
+gap_y: 4
+margin_x: 12
+margin_top: 12
+
+layout:
+  T   M   S   T   S   T   G   S   M   S   T
+S   S   T   M   S   T   S   M   T   S   G   T
+  M   T   T   S   S   T   T   T   M   T   S
+T   S   M   T   S   T   S   T   M   S   T   T
+  T   G   T   S   T   M   T   S   T   S   M
+T   S   T   S   M   T   M   S   T   S   T   T
+  M   T   S   T   S   T   S   T   S   T   T

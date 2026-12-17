@@ -9,7 +9,7 @@ pub use timestep::{
 };
 pub use viewport::{VIRTUAL_ASPECT_RATIO, VirtualViewport};
 
-use crate::levels::{Brick, SectorDefinition, SectorProgress};
+use crate::levels::{Brick, SectorCatalog, SectorDefinition, SectorProgress};
 use crate::physics::{
     BallAntiStuckState, BallPhysicsConfig, BallStepEvents, BrickCollider, DEFAULT_BALL_RADIUS,
     PlayfieldBounds, Rect, Vec2, compute_serve_velocity, step_ball_with_bricks,
@@ -263,6 +263,7 @@ pub struct GameState {
     pub phase: GamePhase,
     pub playfield: PlayfieldBounds,
     pub ball_physics: BallPhysicsConfig,
+    pub catalog: SectorCatalog,
     pub sector_index: usize,
     pub sector: SectorDefinition,
     pub bricks: Vec<Brick>,
@@ -277,10 +278,18 @@ pub struct GameState {
 }
 
 impl GameState {
-    /// Creates a clean initial game state ready for simulation and rendering.
+    /// Creates a clean initial game state loaded with the built-in data-driven sector catalog
+    /// (starting at `SECTOR 03-B // BRICK FABRICATION`).
     pub fn new() -> Self {
-        let playfield = PlayfieldBounds::default_virtual();
-        let sector = SectorDefinition::initial_placeholder();
+        Self::with_catalog(PlayfieldBounds::default_virtual(), SectorCatalog::builtin())
+    }
+
+    /// Creates an initial game state for a custom playfield and [`SectorCatalog`].
+    pub fn with_catalog(playfield: PlayfieldBounds, catalog: SectorCatalog) -> Self {
+        let sector = catalog
+            .instantiate(0, &playfield)
+            .and_then(Result::ok)
+            .unwrap_or_else(SectorDefinition::initial_placeholder);
         let bricks = sector.bricks.clone();
         let paddle = Paddle::centered_in(&playfield);
         let balls = vec![Ball::resting_on(&paddle)];
@@ -289,6 +298,7 @@ impl GameState {
             phase: GamePhase::Title,
             playfield,
             ball_physics: BallPhysicsConfig::default(),
+            catalog,
             sector_index: 0,
             sector,
             bricks,
@@ -301,6 +311,24 @@ impl GameState {
             integrity: INITIAL_INTEGRITY,
             max_integrity: INITIAL_INTEGRITY,
         }
+    }
+
+    /// Total number of sectors registered in the active [`SectorCatalog`].
+    pub fn sector_count(&self) -> usize {
+        self.catalog.len()
+    }
+
+    /// Instantiates and loads sector `index` from the active [`SectorCatalog`].
+    ///
+    /// Returns `true` if `index` was valid and instantiated cleanly against `self.playfield`.
+    pub fn load_sector(&mut self, index: usize) -> bool {
+        let Some(Ok(sector)) = self.catalog.instantiate(index, &self.playfield) else {
+            return false;
+        };
+        self.sector_index = index;
+        self.bricks = sector.bricks.clone();
+        self.sector = sector;
+        true
     }
 
     /// Computes current destructible-brick completion progress for the active sector.

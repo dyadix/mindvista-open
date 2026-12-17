@@ -1,0 +1,21 @@
+# Brickwall Game Sector Definition
+# Armored staggered masonry with steel-grate baffle shields and flanking break-in lanes.
+
+code: SECTOR 05-C
+title: SMELTER BAFFLES
+style: running_bond
+columns: 11
+brick_height: 34
+gap_x: 4
+gap_y: 4
+margin_x: 12
+margin_top: 12
+
+layout:
+  S   M   S   M   T   M   T   M   S   M   S
+T   S   T   S   M   T   T   M   S   T   S   T
+  T   G   G   S   T   M   T   S   G   G   T
+.   T   S   M   S   T   T   S   M   S   T   .
+  T   S   T   S   G   M   G   S   T   S   T
+S   T   M   T   S   T   T   S   T   M   T   S
+  T   T   S   T   T   S   T   T   S   T   T

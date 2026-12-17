@@ -21,7 +21,8 @@ mod tests {
     };
     use crate::levels::{
         Brick, BrickDamageState, BrickDurability, BrickHitOutcome, BrickKind, BrickSurfaceDetail,
-        SectorProgress,
+        SectorBlueprint, SectorCatalog, SectorLayoutError, SectorParseError, SectorProgress,
+        WallLayoutConfig, WallLayoutStyle, build_wall_bricks, load_sector_from_file,
     };
     use crate::physics::{
         ANTI_STUCK_HORIZONTAL_NUDGE_RATIO, BallAntiStuckState, BallPhysicsConfig,
@@ -1595,5 +1596,359 @@ mod tests {
             assert_eq!(metal_bricks[0].damage_state(), expected_state);
             assert!(metal_bricks[0].is_cracked());
         }
+    }
+
+    #[test]
+    fn running_bond_layout_metrics_and_seam_alignment_are_exact() {
+        let pf = PlayfieldBounds::default_virtual();
+        let config = WallLayoutConfig::running_bond_default();
+        let metrics = config
+            .compute_metrics(&pf)
+            .expect("default running-bond config should fit virtual playfield");
+
+        assert!((metrics.wall_left - (pf.left() + 12.0)).abs() < 1e-5);
+        assert!((metrics.wall_top - (pf.top() + 12.0)).abs() < 1e-5);
+        assert!((metrics.wall_width - 920.0).abs() < 1e-5);
+        assert!((metrics.full_brick_width - 80.0).abs() < 1e-5);
+        assert!((metrics.half_brick_width - 38.0).abs() < 1e-5);
+        assert!((metrics.pitch_x - 84.0).abs() < 1e-5);
+        assert!((metrics.brick_height - 34.0).abs() < 1e-5);
+
+        // Even row: 11 full-width bricks flush with left and right wall margins.
+        assert_eq!(metrics.expected_slots_for_row(0), 11);
+        let even_first = metrics.slot_rect(0, 0).expect("even col 0");
+        let even_last = metrics.slot_rect(0, 10).expect("even col 10");
+        assert!(metrics.slot_rect(0, 11).is_none());
+        assert!((even_first.left() - metrics.wall_left).abs() < 1e-5);
+        assert!((even_last.right() - metrics.wall_right()).abs() < 1e-5);
+        assert!((even_first.width - 80.0).abs() < 1e-5);
+
+        // Odd row: 12 slots = left half-brick, 10 staggered full bricks, right half-brick.
+        assert_eq!(metrics.expected_slots_for_row(1), 12);
+        assert!(metrics.is_half_slot(1, 0));
+        assert!(!metrics.is_half_slot(1, 1));
+        assert!(metrics.is_half_slot(1, 11));
+        assert!(!metrics.is_half_slot(0, 0));
+
+        let odd_left_cap = metrics.slot_rect(1, 0).expect("odd left half-brick");
+        let odd_right_cap = metrics.slot_rect(1, 11).expect("odd right half-brick");
+        assert!(metrics.slot_rect(1, 12).is_none());
+        assert!((odd_left_cap.left() - metrics.wall_left).abs() < 1e-5);
+        assert!((odd_left_cap.width - 38.0).abs() < 1e-5);
+        assert!((odd_right_cap.right() - metrics.wall_right()).abs() < 1e-5);
+        assert!((odd_right_cap.width - 38.0).abs() < 1e-5);
+
+        // Every interior full brick on odd row 1 centers directly over the mortar seam
+        // between even-row bricks (col - 1) and (col), with uniform horizontal and vertical gaps.
+        for col in 1..11 {
+            let odd_brick = metrics.slot_rect(1, col).expect("odd full brick");
+            let prev_odd = metrics.slot_rect(1, col - 1).expect("prev odd brick");
+            let even_left = metrics.slot_rect(0, col - 1).expect("even left");
+            let even_right = metrics.slot_rect(0, col).expect("even right");
+            let mortar_midpoint = (even_left.right() + even_right.left()) * 0.5;
+
+            assert!((odd_brick.width - 80.0).abs() < 1e-5);
+            assert!((odd_brick.center().x - mortar_midpoint).abs() < 1e-4);
+            assert!((odd_brick.left() - prev_odd.right() - metrics.gap_x).abs() < 1e-4);
+            assert!((odd_brick.top() - even_left.bottom() - metrics.gap_y).abs() < 1e-4);
+        }
+        let odd_last_full = metrics.slot_rect(1, 10).expect("odd col 10");
+        assert!((odd_right_cap.left() - odd_last_full.right() - metrics.gap_x).abs() < 1e-4);
+
+        // StaggeredFullOnly shifts odd rows by 0.5 * pitch_x without half-brick end-caps.
+        let staggered_full = WallLayoutConfig {
+            style: WallLayoutStyle::StaggeredFullOnly,
+            columns: 8,
+            ..WallLayoutConfig::default()
+        };
+        let sf_metrics = staggered_full.compute_metrics(&pf).expect("staggered_full_only");
+        assert_eq!(sf_metrics.expected_slots_for_row(0), 8);
+        assert_eq!(sf_metrics.expected_slots_for_row(1), 7);
+        let sf_even0 = sf_metrics.slot_rect(0, 0).expect("even 0");
+        let sf_odd0 = sf_metrics.slot_rect(1, 0).expect("odd 0");
+        assert!((sf_odd0.left() - (sf_even0.left() + 0.5 * sf_metrics.pitch_x)).abs() < 1e-4);
+        assert!((sf_odd0.width - sf_even0.width).abs() < 1e-5);
+
+        // UniformGrid aligns every row identically.
+        let uniform = WallLayoutConfig {
+            style: WallLayoutStyle::UniformGrid,
+            columns: 10,
+            ..WallLayoutConfig::default()
+        };
+        let u_metrics = uniform.compute_metrics(&pf).expect("uniform_grid");
+        assert_eq!(u_metrics.expected_slots_for_row(0), 10);
+        assert_eq!(u_metrics.expected_slots_for_row(1), 10);
+        assert!(
+            (u_metrics.slot_rect(0, 3).unwrap().left()
+                - u_metrics.slot_rect(1, 3).unwrap().left())
+            .abs()
+                < 1e-5
+        );
+    }
+
+    #[test]
+    fn builtin_sector_catalog_loads_and_instantiates_all_sectors_validly() {
+        let pf = PlayfieldBounds::default_virtual();
+        let paddle = Paddle::centered_in(&pf);
+        let catalog = SectorCatalog::builtin();
+
+        assert!(catalog.len() >= 4);
+        assert!(!catalog.is_empty());
+
+        // First sector is SECTOR 03-B // BRICK FABRICATION matching Screenshot.jpeg.
+        let first = catalog.get(0).expect("opening sector");
+        assert_eq!(first.code, "SECTOR 03-B");
+        assert_eq!(first.title, "BRICK FABRICATION");
+        assert_eq!(first.display_header(), "SECTOR 03-B // BRICK FABRICATION");
+        assert_eq!(first.layout.style, WallLayoutStyle::RunningBond);
+        assert_eq!(first.layout.columns, 11);
+        assert_eq!(first.row_count(), 7);
+        assert_eq!(first.total_brick_count(), 80);
+        assert_eq!(first.destructible_brick_count(), 77);
+        assert_eq!(first.indestructible_brick_count(), 3);
+
+        // Case-insensitive lookup by sector code works.
+        let (found_idx, found_bp) = catalog
+            .find_by_code("  sector 03-b ")
+            .expect("should find SECTOR 03-B");
+        assert_eq!(found_idx, 0);
+        assert_eq!(found_bp.title, "BRICK FABRICATION");
+
+        let sector_03b = catalog
+            .instantiate(0, &pf)
+            .expect("sector 0 exists")
+            .expect("sector 0 instantiates");
+        for kind in BrickKind::ALL {
+            assert!(
+                sector_03b.bricks.iter().any(|b| b.kind == kind),
+                "SECTOR 03-B should include brick archetype {:?}",
+                kind
+            );
+        }
+
+        // Every built-in sector instantiates cleanly inside the playfield with zero brick overlap.
+        for idx in 0..catalog.len() {
+            let def = catalog
+                .instantiate(idx, &pf)
+                .expect("catalog index in bounds")
+                .expect("built-in sector must fit playfield");
+
+            let progress = SectorProgress::from_bricks(&def.bricks);
+            assert!(
+                progress.total_destructible > 0,
+                "sector {} must have destructible bricks",
+                def.display_header()
+            );
+            assert_eq!(progress.destroyed, 0);
+            assert!(!progress.is_cleared());
+
+            for (i, brick) in def.bricks.iter().enumerate() {
+                let b = brick.bounds;
+                assert!(b.width > 0.0 && b.height > 0.0);
+                assert!(b.left() >= pf.left() - 1e-4);
+                assert!(b.right() <= pf.right() + 1e-4);
+                assert!(b.top() >= pf.top() - 1e-4);
+                assert!(
+                    b.bottom() <= paddle.bounds.top() - 100.0,
+                    "sector {} brick {} should leave ample launch clearance above paddle",
+                    def.display_header(),
+                    i
+                );
+
+                for other in &def.bricks[(i + 1)..] {
+                    assert!(
+                        !b.intersects(&other.bounds),
+                        "sector {} bricks must never overlap",
+                        def.display_header()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sector_parser_handles_data_driven_formats_comments_and_file_loading() {
+        // Minimal running-bond definition with inferred columns, CRLF, comments, mixed case, and empties.
+        let raw = "# Custom test sector\r\n\
+                   code: SECTOR 99-X # inline comment\r\n\
+                   title: TEST RIG\r\n\
+                   layout:\r\n\
+                     t  S  m  g\r\n\
+                   S  .  T  .  M\r\n";
+
+        let bp = SectorBlueprint::parse(raw).expect("valid custom sector should parse");
+        assert_eq!(bp.code, "SECTOR 99-X");
+        assert_eq!(bp.title, "TEST RIG");
+        assert_eq!(bp.layout.style, WallLayoutStyle::RunningBond);
+        assert_eq!(bp.layout.columns, 4);
+        assert_eq!(bp.row_count(), 2);
+        assert_eq!(bp.total_brick_count(), 7);
+        assert_eq!(bp.destructible_brick_count(), 6);
+        assert_eq!(bp.indestructible_brick_count(), 1);
+
+        let pf = PlayfieldBounds::default_virtual();
+        let def = bp.instantiate(&pf).expect("custom sector should instantiate");
+        assert_eq!(def.bricks.len(), 7);
+        assert_eq!(def.bricks[0].kind, BrickKind::Terracotta);
+        assert_eq!(def.bricks[1].kind, BrickKind::ReinforcedStone);
+        assert_eq!(def.bricks[2].kind, BrickKind::RivetedMetal);
+        assert_eq!(def.bricks[3].kind, BrickKind::SteelGrate);
+        // Row 1 col 0 and col 4 are half-width end-caps.
+        let full_w = def.bricks[0].bounds.width;
+        let half_w = def.bricks[4].bounds.width;
+        assert!((half_w * 2.0 + bp.layout.gap_x - full_w).abs() < 1e-4);
+        assert!((def.bricks[6].bounds.width - half_w).abs() < 1e-4);
+
+        // StaggeredFullOnly & UniformGrid parsing.
+        let staggered_src = "code: S-1\ntitle: STAG\nstyle: staggered_full_only\nlayout:\nT S M T\nS T S\n";
+        let staggered_bp = SectorBlueprint::parse(staggered_src).expect("staggered_full_only");
+        assert_eq!(staggered_bp.layout.style, WallLayoutStyle::StaggeredFullOnly);
+        assert_eq!(staggered_bp.layout.columns, 4);
+        assert_eq!(staggered_bp.total_brick_count(), 7);
+
+        let uniform_src = "code: U-1\ntitle: GRID\nstyle: uniform_grid\ncolumns: 3\nlayout:\nT S M\nM . T\n";
+        let uniform_bp = SectorBlueprint::parse(uniform_src).expect("uniform_grid");
+        assert_eq!(uniform_bp.layout.style, WallLayoutStyle::UniformGrid);
+        assert_eq!(uniform_bp.total_brick_count(), 5);
+
+        // Disk loader parses the real assets/sectors/sector_03b_brick_fabrication.sector file.
+        let asset_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/sectors/sector_03b_brick_fabrication.sector");
+        let loaded = load_sector_from_file(&asset_path)
+            .expect("built-in sector file on disk should load and parse");
+        assert_eq!(loaded, *SectorCatalog::builtin().get(0).unwrap());
+    }
+
+    #[test]
+    fn sector_parser_and_layout_reject_malformed_definitions_with_clear_errors() {
+        // Missing required metadata fields.
+        assert_eq!(
+            SectorBlueprint::parse("title: ONLY TITLE\nlayout:\nT T\n"),
+            Err(SectorParseError::MissingField("code"))
+        );
+        assert_eq!(
+            SectorBlueprint::parse("code: S-0\nlayout:\nT T\n"),
+            Err(SectorParseError::MissingField("title"))
+        );
+        assert_eq!(
+            SectorBlueprint::parse("code: S-0\ntitle: EMPTY\nlayout:\n"),
+            Err(SectorParseError::EmptyLayout)
+        );
+
+        // Unknown header and invalid field value.
+        assert!(matches!(
+            SectorBlueprint::parse("code: S-0\ntitle: X\nbogus: 1\nlayout:\nT\n"),
+            Err(SectorParseError::UnknownField { line: 3, .. })
+        ));
+        assert!(matches!(
+            SectorBlueprint::parse("code: S-0\ntitle: X\nstyle: diagonal\nlayout:\nT\n"),
+            Err(SectorParseError::InvalidFieldValue { line: 3, .. })
+        ));
+        assert!(matches!(
+            SectorBlueprint::parse("code: S-0\ntitle: X\nbrick_height: NaN\nlayout:\nT\n"),
+            Err(SectorParseError::InvalidFieldValue { line: 3, .. })
+        ));
+
+        // Unknown brick symbol reports line, row, and column.
+        assert_eq!(
+            SectorBlueprint::parse("code: S-0\ntitle: X\nlayout:\nT Z T\n"),
+            Err(SectorParseError::UnknownBrickSymbol {
+                line: 4,
+                row: 0,
+                col: 1,
+                symbol: 'Z',
+            })
+        );
+
+        // Odd running-bond row missing end-cap slot triggers RowWidthMismatch.
+        assert_eq!(
+            SectorBlueprint::parse("code: S-0\ntitle: X\ncolumns: 4\nlayout:\nT T T T\nT T T T\n"),
+            Err(SectorParseError::RowWidthMismatch {
+                line: 6,
+                row: 1,
+                expected: 5,
+                actual: 4,
+            })
+        );
+
+        // All-indestructible layout is rejected.
+        assert_eq!(
+            SectorBlueprint::parse("code: S-0\ntitle: GRATES\ncolumns: 2\nlayout:\nG G\n. G .\n"),
+            Err(SectorParseError::NoDestructibleBricks)
+        );
+
+        // Wall exceeding playfield vertical clearance is rejected during instantiation.
+        let pf = PlayfieldBounds::default_virtual();
+        let tall_cfg = WallLayoutConfig {
+            style: WallLayoutStyle::UniformGrid,
+            columns: 2,
+            brick_height: 200.0,
+            ..WallLayoutConfig::default()
+        };
+        let tall_rows = vec![
+            vec![Some(BrickKind::Terracotta), Some(BrickKind::Terracotta)],
+            vec![Some(BrickKind::Terracotta), Some(BrickKind::Terracotta)],
+            vec![Some(BrickKind::Terracotta), Some(BrickKind::Terracotta)],
+        ];
+        assert!(matches!(
+            build_wall_bricks(&tall_rows, &tall_cfg, &pf),
+            Err(SectorLayoutError::ExceedsPlayfieldHeight { .. })
+        ));
+
+        // Excessive horizontal gap that collapses half-brick width is rejected.
+        let cramped_cfg = WallLayoutConfig {
+            style: WallLayoutStyle::RunningBond,
+            columns: 20,
+            gap_x: 40.0,
+            ..WallLayoutConfig::default()
+        };
+        assert!(matches!(
+            cramped_cfg.compute_metrics(&pf),
+            Err(SectorLayoutError::DegenerateBrickDimensions { .. })
+        ));
+    }
+
+    #[test]
+    fn game_state_loads_running_bond_sector_03b_and_switches_catalog_sectors() {
+        let mut state = GameState::new();
+        assert_eq!(state.sector_index, 0);
+        assert_eq!(state.sector.display_header(), "SECTOR 03-B // BRICK FABRICATION");
+        assert!(state.sector_count() >= 4);
+        assert_eq!(state.bricks.len(), 80);
+        assert_eq!(state.sector_progress().total_destructible, 77);
+        assert_eq!(state.sector_progress().destroyed, 0);
+
+        // Switching to sector 1 loads SECTOR 04-A // FOUNDRY KILN.
+        assert!(state.load_sector(1));
+        assert_eq!(state.sector_index, 1);
+        assert_eq!(state.sector.display_header(), "SECTOR 04-A // FOUNDRY KILN");
+        assert!(state.sector_progress().total_destructible > 0);
+
+        // Out-of-range sector load fails safely without clobbering current sector.
+        assert!(!state.load_sector(999));
+        assert_eq!(state.sector_index, 1);
+        assert_eq!(state.sector.code, "SECTOR 04-A");
+
+        // Reloading sector 0 and launching the ball damages or destroys bricks in the staggered wall.
+        assert!(state.load_sector(0));
+        state.phase = GamePhase::Serving;
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Playing);
+
+        let initial_total_hp: u32 = state.bricks.iter().map(|b| b.hp as u32).sum();
+        for _ in 0..120 {
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        }
+        let remaining_total_hp: u32 = state.bricks.iter().map(|b| b.hp as u32).sum();
+        assert!(
+            remaining_total_hp < initial_total_hp,
+            "launched ball should strike and damage the running-bond SECTOR 03-B brick wall"
+        );
     }
 }

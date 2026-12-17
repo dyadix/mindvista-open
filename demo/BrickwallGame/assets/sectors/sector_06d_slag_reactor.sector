@@ -1,0 +1,22 @@
+# Brickwall Game Sector Definition
+# Deep 8-course running-bond reactor core with recessed exhaust pockets and steel bulkheads.
+
+code: SECTOR 06-D
+title: SLAG REACTOR
+style: running_bond
+columns: 11
+brick_height: 32
+gap_x: 4
+gap_y: 4
+margin_x: 12
+margin_top: 12
+
+layout:
+  M   M   S   T   M   G   M   T   S   M   M
+S   M   T   S   M   T   T   M   S   T   M   S
+  T   S   M   S   T   M   T   S   M   S   T
+G   T   S   M   .   M   M   .   M   S   T   G
+  T   S   M   T   .   S   .   T   M   S   T
+T   T   S   M   S   T   T   S   M   S   T   T
+  S   T   G   S   M   T   M   S   G   T   S
+T   S   T   S   T   M   M   T   S   T   S   T

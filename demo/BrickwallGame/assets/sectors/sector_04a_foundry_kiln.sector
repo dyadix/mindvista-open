@@ -1,0 +1,21 @@
+# Brickwall Game Sector Definition
+# Twin blast-furnace channels carved through a running-bond masonry wall.
+
+code: SECTOR 04-A
+title: FOUNDRY KILN
+style: running_bond
+columns: 11
+brick_height: 34
+gap_x: 4
+gap_y: 4
+margin_x: 12
+margin_top: 12
+
+layout:
+  M   S   T   S   M   G   M   S   T   S   M
+S   T   S   .   M   S   S   M   .   S   T   S
+  T   S   M   .   T   S   T   .   M   S   T
+T   M   T   .   S   M   M   S   .   T   M   T
+  S   T   G   .   T   M   T   .   G   T   S
+T   S   T   S   T   .   .   T   S   T   S   T
+  T   T   S   T   M   .   M   T   S   T   T
