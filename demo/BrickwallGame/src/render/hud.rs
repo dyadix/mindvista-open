@@ -32,8 +32,12 @@ pub fn render_hud(state: &GameState) {
         HUD_TEXT_PRIMARY,
     );
 
-    // Top-center: Sector title & progress bar
-    let header = state.sector.display_header();
+    // Top-center: Sector title & destructible brick progress bar + percentage
+    let header = if state.campaign_cycle > 1 {
+        format!("{} [CYCLE {}]", state.sector.display_header(), state.campaign_cycle)
+    } else {
+        state.sector.display_header()
+    };
     let header_dims = measure_text(&header, None, 24, 1.0);
     let header_x = (VIRTUAL_WIDTH - header_dims.width) * 0.5;
     draw_text(&header, header_x, 34.0, 24.0, HUD_TEXT_PRIMARY);
@@ -43,9 +47,29 @@ pub fn render_hud(state: &GameState) {
     let bar_x = (VIRTUAL_WIDTH - bar_w) * 0.5;
     let bar_y = 50.0;
     draw_rectangle(bar_x, bar_y, bar_w, bar_h, HUD_PANEL_BG);
-    let progress = state.sector_progress().ratio();
-    draw_rectangle(bar_x, bar_y, bar_w * progress, bar_h, HUD_ACCENT_AMBER);
+    let progress = state.sector_progress();
+    let fill_w = bar_w * progress.ratio();
+    draw_rectangle(bar_x, bar_y, fill_w, bar_h, HUD_ACCENT_AMBER);
+    if fill_w > 0.0 && fill_w < bar_w {
+        draw_line(
+            bar_x + fill_w,
+            bar_y - 2.0,
+            bar_x + fill_w,
+            bar_y + bar_h + 2.0,
+            2.0,
+            HUD_TEXT_PRIMARY,
+        );
+    }
     draw_rectangle_lines(bar_x, bar_y, bar_w, bar_h, 1.5, HUD_MUTED);
+
+    let pct_text = format!("{}%", progress.percentage_rounded());
+    draw_text(
+        &pct_text,
+        bar_x + bar_w + 10.0,
+        bar_y + bar_h,
+        16.0,
+        HUD_ACCENT_AMBER,
+    );
 
     // Top-right: System Integrity
     draw_text(

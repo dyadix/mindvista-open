@@ -9,7 +9,10 @@ pub use timestep::{
 };
 pub use viewport::{VIRTUAL_ASPECT_RATIO, VirtualViewport};
 
-use crate::levels::{Brick, SectorCatalog, SectorDefinition, SectorProgress};
+use crate::levels::{
+    Brick, NextSectorTarget, SectorCatalog, SectorClearTransition, SectorDefinition,
+    SectorProgress, SectorProgressionConfig, resolve_next_sector,
+};
 use crate::physics::{
     BallAntiStuckState, BallPhysicsConfig, BallStepEvents, BrickCollider, DEFAULT_BALL_RADIUS,
     PlayfieldBounds, Rect, Vec2, compute_serve_velocity, step_ball_with_bricks,
@@ -264,8 +267,12 @@ pub struct GameState {
     pub playfield: PlayfieldBounds,
     pub ball_physics: BallPhysicsConfig,
     pub catalog: SectorCatalog,
+    pub progression: SectorProgressionConfig,
     pub sector_index: usize,
+    pub campaign_cycle: u32,
+    pub sectors_cleared: u32,
     pub sector: SectorDefinition,
+    pub sector_clear: Option<SectorClearTransition>,
     pub bricks: Vec<Brick>,
     pub paddle: Paddle,
     pub balls: Vec<Ball>,
@@ -299,8 +306,12 @@ impl GameState {
             playfield,
             ball_physics: BallPhysicsConfig::default(),
             catalog,
+            progression: SectorProgressionConfig::default(),
             sector_index: 0,
+            campaign_cycle: 1,
+            sectors_cleared: 0,
             sector,
+            sector_clear: None,
             bricks,
             paddle,
             balls,
@@ -318,7 +329,10 @@ impl GameState {
         self.catalog.len()
     }
 
-    /// Instantiates and loads sector `index` from the active [`SectorCatalog`].
+    /// Instantiates and loads sector `index` from the active [`SectorCatalog`],
+    /// resetting transient playfield entities (paddle, attached serve ball, lasers,
+    /// falling power-ups, active modules, and any pending sector-clear transition)
+    /// while preserving campaign progression, score, and System Integrity.
     ///
     /// Returns `true` if `index` was valid and instantiated cleanly against `self.playfield`.
     pub fn load_sector(&mut self, index: usize) -> bool {
@@ -328,12 +342,48 @@ impl GameState {
         self.sector_index = index;
         self.bricks = sector.bricks.clone();
         self.sector = sector;
+        self.sector_clear = None;
+        self.reset_playfield_entities();
         true
     }
 
     /// Computes current destructible-brick completion progress for the active sector.
     pub fn sector_progress(&self) -> SectorProgress {
         SectorProgress::from_bricks(&self.bricks)
+    }
+
+    /// Returns the exact destructible-brick completion percentage in `[0.0, 100.0]`.
+    pub fn sector_progress_percent(&self) -> f32 {
+        self.sector_progress().percentage()
+    }
+
+    /// Resolves the upcoming sector in the catalog according to [`Self::progression`].
+    pub fn next_sector_target(&self) -> Option<NextSectorTarget> {
+        resolve_next_sector(
+            &self.catalog,
+            self.sector_index,
+            self.progression.loop_catalog,
+        )
+    }
+
+    /// Advances from the current sector to the next sector in the catalog, incrementing
+    /// [`Self::campaign_cycle`] if the catalog wraps around, resetting round entities,
+    /// and entering [`GamePhase::Serving`] ready for launch.
+    ///
+    /// Returns `false` if no next sector is available (e.g. empty catalog or non-looping
+    /// final sector) or if the next sector fails to instantiate.
+    pub fn advance_to_next_sector(&mut self) -> bool {
+        let Some(target) = self.next_sector_target() else {
+            return false;
+        };
+        if !self.load_sector(target.index) {
+            return false;
+        }
+        if target.wrapped_cycle {
+            self.campaign_cycle = self.campaign_cycle.saturating_add(1);
+        }
+        self.phase = GamePhase::Serving;
+        true
     }
 
     /// Launches every ball currently attached to the paddle and returns how many were launched.
@@ -374,8 +424,24 @@ impl GameState {
                     self.launch_attached_balls();
                 }
                 self.update_free_balls(dt);
+                if self.phase == GamePhase::Playing && self.sector_progress().is_cleared() {
+                    self.trigger_sector_clear();
+                }
             }
-            GamePhase::Paused | GamePhase::SectorClear | GamePhase::GameOver => {
+            GamePhase::SectorClear => {
+                self.paddle.velocity_x = 0.0;
+                let should_advance = if input.launch_or_fire {
+                    true
+                } else if let Some(transition) = self.sector_clear.as_mut() {
+                    transition.tick(dt)
+                } else {
+                    false
+                };
+                if should_advance {
+                    self.advance_to_next_sector();
+                }
+            }
+            GamePhase::Paused | GamePhase::GameOver => {
                 self.paddle.velocity_x = 0.0;
             }
         }
@@ -408,6 +474,11 @@ impl GameState {
             }
         }
 
+        if self.sector_progress().is_cleared() {
+            self.trigger_sector_clear();
+            return;
+        }
+
         if !missed_indices.is_empty() {
             for idx in missed_indices.into_iter().rev() {
                 self.balls.remove(idx);
@@ -417,6 +488,30 @@ impl GameState {
                 self.phase = GamePhase::Serving;
             }
         }
+    }
+
+    fn reset_playfield_entities(&mut self) {
+        self.paddle = Paddle::centered_in(&self.playfield);
+        self.balls = vec![Ball::resting_on(&self.paddle)];
+        self.lasers.clear();
+        self.falling_powerups.clear();
+        self.active_modules.clear();
+    }
+
+    fn trigger_sector_clear(&mut self) {
+        let progress = self.sector_progress();
+        let next_sector = self.next_sector_target();
+        self.sectors_cleared = self.sectors_cleared.saturating_add(1);
+        self.paddle.velocity_x = 0.0;
+        self.sector_clear = Some(SectorClearTransition::new(
+            self.sector_index,
+            self.sector.code.clone(),
+            self.sector.title.clone(),
+            progress,
+            next_sector,
+            &self.progression,
+        ));
+        self.phase = GamePhase::SectorClear;
     }
 }
 

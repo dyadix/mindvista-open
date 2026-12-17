@@ -16,13 +16,15 @@ mod tests {
 
     use crate::game::{
         Ball, FIXED_TIMESTEP_DT, FixedTimestep, GamePhase, GameState, INITIAL_INTEGRITY,
-        InputLatch, InputState, Paddle, VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT, VIRTUAL_WIDTH,
-        VirtualViewport,
+        InputLatch, InputState, LaserBolt, Paddle, VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT,
+        VIRTUAL_WIDTH, VirtualViewport,
     };
     use crate::levels::{
         Brick, BrickDamageState, BrickDurability, BrickHitOutcome, BrickKind, BrickSurfaceDetail,
-        SectorBlueprint, SectorCatalog, SectorLayoutError, SectorParseError, SectorProgress,
-        WallLayoutConfig, WallLayoutStyle, build_wall_bricks, load_sector_from_file,
+        DEFAULT_SECTOR_CLEAR_AUTO_ADVANCE_SECONDS, NextSectorTarget, SectorBlueprint,
+        SectorCatalog, SectorClearTransition, SectorLayoutError, SectorParseError, SectorProgress,
+        SectorProgressionConfig, WallLayoutConfig, WallLayoutStyle, build_wall_bricks,
+        load_sector_from_file, resolve_next_sector,
     };
     use crate::physics::{
         ANTI_STUCK_HORIZONTAL_NUDGE_RATIO, BallAntiStuckState, BallPhysicsConfig,
@@ -35,7 +37,7 @@ mod tests {
         resolve_ball_brick_collision, resolve_ball_paddle_collision, step_ball,
         step_ball_with_bricks,
     };
-    use crate::powerups::PowerUpKind;
+    use crate::powerups::{FallingPowerUp, PowerUpKind};
     use crate::render::create_virtual_camera;
 
     #[test]
@@ -1950,5 +1952,345 @@ mod tests {
             remaining_total_hp < initial_total_hp,
             "launched ball should strike and damage the running-bond SECTOR 03-B brick wall"
         );
+    }
+
+    #[test]
+    fn sector_progress_tracks_exact_and_rounded_percentages_and_never_falsely_reports_100() {
+        // Empty or indestructible-only brick lists stay at 0% and never report cleared.
+        let empty = SectorProgress::from_bricks(&[]);
+        assert_eq!(empty.total_destructible, 0);
+        assert_eq!(empty.destroyed, 0);
+        assert_eq!(empty.remaining(), 0);
+        assert_eq!(empty.ratio(), 0.0);
+        assert_eq!(empty.percentage(), 0.0);
+        assert_eq!(empty.percentage_rounded(), 0);
+        assert!(!empty.is_cleared());
+
+        let grates_only = vec![
+            Brick::new(BrickKind::SteelGrate, Rect::new(0.0, 0.0, 40.0, 20.0)),
+            Brick::new(BrickKind::SteelGrate, Rect::new(40.0, 0.0, 40.0, 20.0)),
+        ];
+        let grates_progress = SectorProgress::from_bricks(&grates_only);
+        assert_eq!(grates_progress.total_destructible, 0);
+        assert_eq!(grates_progress.percentage_rounded(), 0);
+        assert!(!grates_progress.is_cleared());
+
+        // 199 of 200 destructible bricks destroyed (99.5%) must clamp display percentage to 99%.
+        let mut bricks: Vec<Brick> = (0..200)
+            .map(|i| {
+                let mut b = Brick::new(
+                    BrickKind::Terracotta,
+                    Rect::new(i as f32 * 2.0, 0.0, 1.0, 1.0),
+                );
+                if i < 199 {
+                    b.hp = 0;
+                }
+                b
+            })
+            .collect();
+        bricks.push(Brick::new(
+            BrickKind::SteelGrate,
+            Rect::new(500.0, 0.0, 40.0, 20.0),
+        ));
+
+        let almost = SectorProgress::from_bricks(&bricks);
+        assert_eq!(almost.total_destructible, 200);
+        assert_eq!(almost.destroyed, 199);
+        assert_eq!(almost.remaining(), 1);
+        assert!((almost.percentage() - 99.5).abs() < 1e-4);
+        assert_eq!(almost.percentage_rounded(), 99);
+        assert!(!almost.is_cleared());
+
+        // Destroying the final destructible brick reaches 100% and clears despite SteelGrate.
+        bricks[199].hp = 0;
+        let done = SectorProgress::from_bricks(&bricks);
+        assert_eq!(done.destroyed, 200);
+        assert_eq!(done.remaining(), 0);
+        assert!((done.percentage() - 100.0).abs() < 1e-4);
+        assert_eq!(done.percentage_rounded(), 100);
+        assert!(done.is_cleared());
+    }
+
+    #[test]
+    fn resolve_next_sector_handles_sequential_looping_non_looping_and_empty_catalogs() {
+        let catalog = SectorCatalog::builtin();
+        assert_eq!(catalog.len(), 4);
+
+        let next_from_0 = resolve_next_sector(&catalog, 0, true).expect("sector 1 should follow 0");
+        assert_eq!(
+            next_from_0,
+            NextSectorTarget {
+                index: 1,
+                code: "SECTOR 04-A".to_string(),
+                title: "FOUNDRY KILN".to_string(),
+                wrapped_cycle: false,
+            }
+        );
+        assert_eq!(next_from_0.display_header(), "SECTOR 04-A // FOUNDRY KILN");
+
+        let wrap_from_last =
+            resolve_next_sector(&catalog, 3, true).expect("looping catalog should wrap to 0");
+        assert_eq!(wrap_from_last.index, 0);
+        assert_eq!(wrap_from_last.code, "SECTOR 03-B");
+        assert!(wrap_from_last.wrapped_cycle);
+
+        // Non-looping stops after the final sector.
+        assert_eq!(resolve_next_sector(&catalog, 3, false), None);
+
+        // Empty catalog always returns None safely.
+        let empty_catalog = SectorCatalog::from_blueprints(Vec::new());
+        assert_eq!(resolve_next_sector(&empty_catalog, 0, true), None);
+        assert_eq!(resolve_next_sector(&empty_catalog, 0, false), None);
+    }
+
+    #[test]
+    fn breaking_final_destructible_brick_triggers_sector_clear_ignoring_steel_grates() {
+        let mut state = GameState::new();
+        state.phase = GamePhase::Playing;
+        state.score.score = 12_500;
+        state.score.high_score = 50_000;
+        state.integrity = 2;
+
+        let target_x = state.playfield.area.center().x;
+        // One destructible brick left + one indestructible steel grate.
+        state.bricks = vec![
+            Brick::new(
+                BrickKind::Terracotta,
+                Rect::new(target_x - 40.0, 260.0, 80.0, 24.0),
+            ),
+            Brick::new(
+                BrickKind::SteelGrate,
+                Rect::new(target_x + 80.0, 260.0, 80.0, 24.0),
+            ),
+        ];
+        // Also place a second ball already entering the bottom miss zone on the same tick
+        // to verify sector clear takes precedence over ball loss.
+        state.balls = vec![
+            Ball::free(
+                Vec2::new(target_x, 294.0),
+                Vec2::new(0.0, -MAX_BALL_SPEED),
+            ),
+            Ball::free(
+                Vec2::new(target_x + 120.0, state.playfield.miss_line_y() + 20.0),
+                Vec2::new(0.0, DEFAULT_BALL_SPEED),
+            ),
+        ];
+        state.lasers.push(LaserBolt {
+            bounds: Rect::new(target_x, 400.0, 4.0, 14.0),
+            velocity_y: -600.0,
+        });
+        state.falling_powerups.push(FallingPowerUp {
+            kind: PowerUpKind::BonusScore,
+            position: Vec2::new(target_x, 380.0),
+            velocity: Vec2::new(0.0, 120.0),
+            size: Vec2::new(24.0, 24.0),
+        });
+        state
+            .active_modules
+            .activate_or_refresh(PowerUpKind::OversizedBeam, 8.0);
+        state.paddle.set_width_clamped(240.0, &state.playfield);
+        state.paddle.set_center_x_clamped(300.0, &state.playfield);
+
+        assert!((state.sector_progress_percent() - 0.0).abs() < 1e-5);
+
+        let mut cleared = false;
+        for _ in 0..10 {
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            if state.phase == GamePhase::SectorClear {
+                cleared = true;
+                break;
+            }
+        }
+
+        assert!(cleared, "breaking final destructible brick must enter SectorClear");
+        assert_eq!(state.sectors_cleared, 1);
+        assert_eq!(state.sector_progress().percentage_rounded(), 100);
+        assert!(state.bricks[1].is_alive(), "steel grate remains intact");
+
+        let transition = state
+            .sector_clear
+            .as_ref()
+            .expect("SectorClearTransition metadata should be populated");
+        assert_eq!(transition.cleared_sector_index, 0);
+        assert_eq!(
+            transition.cleared_display_header(),
+            "SECTOR 03-B // BRICK FABRICATION"
+        );
+        assert_eq!(
+            transition.next_display_header().as_deref(),
+            Some("SECTOR 04-A // FOUNDRY KILN")
+        );
+        assert!(!transition.wrapped_campaign_cycle());
+        assert_eq!(transition.final_progress.percentage_rounded(), 100);
+
+        // Confirming with launch_or_fire immediately transitions to sector 1 in Serving phase
+        // with clean playfield entities while preserving score and integrity.
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.sector_index, 1);
+        assert_eq!(state.sector.display_header(), "SECTOR 04-A // FOUNDRY KILN");
+        assert_eq!(state.campaign_cycle, 1);
+        assert!(state.sector_clear.is_none());
+        assert_eq!(state.sector_progress().destroyed, 0);
+        assert_eq!(state.sector_progress().percentage_rounded(), 0);
+        assert_eq!(state.balls.len(), 1);
+        assert!(state.balls[0].attached_to_paddle);
+        assert!((state.paddle.bounds.width - state.paddle.base_width).abs() < 1e-5);
+        assert!(
+            (state.paddle.center_x() - state.playfield.area.center().x).abs() < 1e-4,
+            "paddle should re-center on new sector"
+        );
+        assert!(state.lasers.is_empty());
+        assert!(state.falling_powerups.is_empty());
+        assert!(state.active_modules.modules.is_empty());
+        assert_eq!(state.score.score, 12_500);
+        assert_eq!(state.score.high_score, 50_000);
+        assert_eq!(state.integrity, 2);
+    }
+
+    #[test]
+    fn sector_clear_auto_advances_after_delay_and_supports_manual_only_mode() {
+        let mut state = GameState::new();
+        state.progression = SectorProgressionConfig {
+            auto_advance_delay: Some(1.0),
+            loop_catalog: true,
+        };
+        state.phase = GamePhase::Playing;
+        for brick in &mut state.bricks {
+            if brick.is_destructible() {
+                brick.hp = 0;
+            }
+        }
+
+        // One tick in Playing detects 100% progress and enters SectorClear.
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert_eq!(state.phase, GamePhase::SectorClear);
+        assert_eq!(state.sector_index, 0);
+
+        // Advance 0.5s: still in SectorClear at 50% of auto-advance timer.
+        state.update(0.5, &InputState::default());
+        assert_eq!(state.phase, GamePhase::SectorClear);
+        let transition = state.sector_clear.as_ref().unwrap();
+        assert!((transition.remaining_auto_advance_seconds().unwrap() - 0.5).abs() < 1e-4);
+        assert!((transition.auto_advance_ratio().unwrap() - 0.5).abs() < 1e-4);
+
+        // Advance another 0.5s: reaches 1.0s delay and auto-advances to sector 1.
+        state.update(0.5, &InputState::default());
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.sector_index, 1);
+        assert_eq!(state.sector.code, "SECTOR 04-A");
+
+        // Manual-only mode (`auto_advance_delay: None`) stays in SectorClear until launch_or_fire.
+        state.progression.auto_advance_delay = None;
+        state.phase = GamePhase::Playing;
+        for brick in &mut state.bricks {
+            if brick.is_destructible() {
+                brick.hp = 0;
+            }
+        }
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert_eq!(state.phase, GamePhase::SectorClear);
+
+        state.update(DEFAULT_SECTOR_CLEAR_AUTO_ADVANCE_SECONDS * 4.0, &InputState::default());
+        assert_eq!(state.phase, GamePhase::SectorClear);
+        assert_eq!(state.sector_index, 1);
+        assert_eq!(
+            state
+                .sector_clear
+                .as_ref()
+                .unwrap()
+                .remaining_auto_advance_seconds(),
+            None
+        );
+
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.sector_index, 2);
+        assert_eq!(state.sector.code, "SECTOR 05-C");
+    }
+
+    #[test]
+    fn full_catalog_progression_wraps_campaign_cycle_and_respects_non_looping_mode() {
+        let mut state = GameState::new();
+        assert_eq!(state.sector_count(), 4);
+        assert_eq!(state.campaign_cycle, 1);
+        assert_eq!(state.sectors_cleared, 0);
+
+        let expected_codes = ["SECTOR 03-B", "SECTOR 04-A", "SECTOR 05-C", "SECTOR 06-D"];
+        for (idx, expected_code) in expected_codes.iter().enumerate() {
+            assert_eq!(state.sector_index, idx);
+            assert_eq!(state.sector.code, *expected_code);
+
+            state.phase = GamePhase::Playing;
+            for brick in &mut state.bricks {
+                if brick.is_destructible() {
+                    brick.hp = 0;
+                }
+            }
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            assert_eq!(state.phase, GamePhase::SectorClear);
+            assert_eq!(state.sectors_cleared, (idx + 1) as u32);
+            let transition = state.sector_clear.as_ref().unwrap();
+            assert_eq!(transition.wrapped_campaign_cycle(), idx == 3);
+
+            state.update(
+                FIXED_TIMESTEP_DT,
+                &InputState {
+                    launch_or_fire: true,
+                    ..InputState::default()
+                },
+            );
+            assert_eq!(state.phase, GamePhase::Serving);
+        }
+
+        // After clearing all 4 sectors, catalog wraps back to SECTOR 03-B on campaign cycle 2.
+        assert_eq!(state.sector_index, 0);
+        assert_eq!(state.sector.code, "SECTOR 03-B");
+        assert_eq!(state.campaign_cycle, 2);
+        assert_eq!(state.sectors_cleared, 4);
+        assert_eq!(state.sector_progress().destroyed, 0);
+
+        // Non-looping mode at the final sector stays cleanly in SectorClear with no next sector.
+        state.progression = SectorProgressionConfig {
+            auto_advance_delay: Some(0.5),
+            loop_catalog: false,
+        };
+        assert!(state.load_sector(3));
+        state.phase = GamePhase::Playing;
+        for brick in &mut state.bricks {
+            if brick.is_destructible() {
+                brick.hp = 0;
+            }
+        }
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert_eq!(state.phase, GamePhase::SectorClear);
+        let final_transition: &SectorClearTransition = state.sector_clear.as_ref().unwrap();
+        assert!(!final_transition.has_next_sector());
+        assert_eq!(final_transition.next_display_header(), None);
+        assert_eq!(final_transition.remaining_auto_advance_seconds(), None);
+
+        // Neither timer nor confirm input panics or leaves SectorClear when no next sector exists.
+        state.update(2.0, &InputState::default());
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::SectorClear);
+        assert_eq!(state.sector_index, 3);
     }
 }

@@ -3,6 +3,7 @@
 
 pub mod brick;
 pub mod layout;
+pub mod progression;
 pub mod sector_data;
 
 pub use brick::{
@@ -13,6 +14,10 @@ pub use layout::{
     DEFAULT_BRICK_GAP_X, DEFAULT_BRICK_GAP_Y, DEFAULT_BRICK_HEIGHT, DEFAULT_MIN_BOTTOM_CLEARANCE,
     DEFAULT_WALL_COLUMNS, DEFAULT_WALL_MARGIN_TOP, DEFAULT_WALL_MARGIN_X, SectorLayoutError,
     WallLayoutConfig, WallLayoutMetrics, WallLayoutStyle, build_wall_bricks,
+};
+pub use progression::{
+    DEFAULT_SECTOR_CLEAR_AUTO_ADVANCE_SECONDS, NextSectorTarget, SectorClearTransition,
+    SectorProgress, SectorProgressionConfig, resolve_next_sector,
 };
 pub use sector_data::{
     BUILTIN_SECTOR_SOURCES, EMPTY_CELL_SYMBOL, SectorBlueprint, SectorCatalog, SectorLoadError,
@@ -60,39 +65,5 @@ impl SectorDefinition {
 
     pub fn display_header(&self) -> String {
         format!("{} // {}", self.code, self.title)
-    }
-}
-
-/// Tracks destructible brick completion within the active sector.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SectorProgress {
-    pub total_destructible: usize,
-    pub destroyed: usize,
-}
-
-impl SectorProgress {
-    pub fn from_bricks(bricks: &[Brick]) -> Self {
-        let total_destructible = bricks.iter().filter(|b| b.is_destructible()).count();
-        let destroyed = bricks
-            .iter()
-            .filter(|b| b.is_destructible() && !b.is_alive())
-            .count();
-        Self {
-            total_destructible,
-            destroyed,
-        }
-    }
-
-    /// Completion fraction in `[0.0, 1.0]`.
-    pub fn ratio(&self) -> f32 {
-        if self.total_destructible == 0 {
-            0.0
-        } else {
-            (self.destroyed as f32 / self.total_destructible as f32).clamp(0.0, 1.0)
-        }
-    }
-
-    pub fn is_cleared(&self) -> bool {
-        self.total_destructible > 0 && self.destroyed >= self.total_destructible
     }
 }
