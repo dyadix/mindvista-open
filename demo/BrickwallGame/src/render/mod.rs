@@ -6,7 +6,7 @@ use macroquad::prelude::*;
 
 use crate::game::{GamePhase, GameState, ResumePhase, VirtualViewport, format_score};
 use crate::levels::{Brick, BrickSurfaceDetail, Rgba};
-use crate::powerups::FallingPowerUp;
+use crate::powerups::{FallingPowerUp, PowerUpKind};
 
 const LETTERBOX_COLOR: Color = Color::new(0.02, 0.02, 0.03, 1.0);
 const BG_COLOR: Color = Color::new(0.08, 0.09, 0.11, 1.0);
@@ -17,8 +17,11 @@ const MISS_ZONE_BG: Color = Color::new(0.07, 0.06, 0.07, 1.0);
 const MISS_ZONE_LINE: Color = Color::new(0.75, 0.32, 0.20, 0.70);
 const PADDLE_COLOR: Color = Color::new(0.82, 0.85, 0.90, 1.0);
 const PADDLE_CORE_ACCENT: Color = Color::new(0.98, 0.68, 0.25, 1.0);
+const PADDLE_OVERSIZED_BEAM: Color = Color::new(0.32, 0.78, 0.94, 1.0);
+const PADDLE_LASER_TURRET: Color = Color::new(0.92, 0.34, 0.22, 1.0);
 const BALL_COLOR: Color = Color::new(0.95, 0.95, 0.97, 1.0);
 const LASER_COLOR: Color = Color::new(1.0, 0.45, 0.25, 1.0);
+const LASER_CORE_COLOR: Color = Color::new(1.0, 0.92, 0.72, 1.0);
 
 /// Builds a Macroquad `Camera2D` projecting the canonical 16:9 virtual canvas
 /// (`0..virtual_width`, `0..virtual_height`, top-left origin) centered inside the window.
@@ -106,24 +109,18 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
             laser.bounds.height,
             LASER_COLOR,
         );
+        let core_w = (laser.bounds.width * 0.45).max(1.5);
+        let core_h = (laser.bounds.height - 4.0).max(2.0);
+        draw_rectangle(
+            laser.bounds.center().x - core_w * 0.5,
+            laser.bounds.y + 2.0,
+            core_w,
+            core_h,
+            LASER_CORE_COLOR,
+        );
     }
 
-    draw_rectangle(
-        state.paddle.bounds.x,
-        state.paddle.bounds.y,
-        state.paddle.bounds.width,
-        state.paddle.bounds.height,
-        PADDLE_COLOR,
-    );
-    let accent_w = (state.paddle.bounds.width * 0.36).clamp(16.0, state.paddle.bounds.width);
-    let accent_h = 4.0;
-    draw_rectangle(
-        state.paddle.bounds.center().x - accent_w * 0.5,
-        state.paddle.bounds.center().y - accent_h * 0.5,
-        accent_w,
-        accent_h,
-        PADDLE_CORE_ACCENT,
-    );
+    draw_paddle(state);
 
     for ball in &state.balls {
         draw_circle(ball.position.x, ball.position.y, ball.radius, BALL_COLOR);
@@ -162,6 +159,50 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
 
 fn to_mq_color(rgba: Rgba) -> Color {
     Color::new(rgba.r, rgba.g, rgba.b, rgba.a)
+}
+
+/// Renders the paddle with visual cues for active modules (`OVERSIZED [BEAM]` wing accents and
+/// `LASER [EXT]` turret emitters aligned with actual bolt spawn positions).
+fn draw_paddle(state: &GameState) {
+    let pb = state.paddle.bounds;
+    draw_rectangle(pb.x, pb.y, pb.width, pb.height, PADDLE_COLOR);
+
+    if state.active_modules.is_active(PowerUpKind::OversizedBeam) {
+        let wing_w = ((pb.width - state.paddle.base_width) * 0.5)
+            .max(12.0)
+            .min(pb.width * 0.32);
+        draw_rectangle(pb.x, pb.y, wing_w, pb.height, PADDLE_OVERSIZED_BEAM);
+        draw_rectangle(pb.right() - wing_w, pb.y, wing_w, pb.height, PADDLE_OVERSIZED_BEAM);
+    }
+
+    let accent_w = (pb.width * 0.36).clamp(16.0, pb.width);
+    let accent_h = 4.0;
+    draw_rectangle(
+        pb.center().x - accent_w * 0.5,
+        pb.center().y - accent_h * 0.5,
+        accent_w,
+        accent_h,
+        PADDLE_CORE_ACCENT,
+    );
+
+    for emitter_x in state.laser_emitter_xs() {
+        let turret_w = 8.0;
+        let turret_h = 7.0;
+        draw_rectangle(
+            emitter_x - turret_w * 0.5,
+            pb.top() - turret_h,
+            turret_w,
+            turret_h,
+            PADDLE_LASER_TURRET,
+        );
+        draw_rectangle(
+            emitter_x - 1.5,
+            pb.top() - turret_h - 3.0,
+            3.0,
+            3.0,
+            LASER_CORE_COLOR,
+        );
+    }
 }
 
 /// Renders a single falling power-up pickup using color-coded 2D primitives and a short badge.

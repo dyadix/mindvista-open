@@ -113,6 +113,8 @@ pub struct ScoreState {
     pub score: u32,
     pub high_score: u32,
     pub combo_multiplier: u32,
+    /// Active timed score-multiplier boost from `BonusScore` modules (`1` = inactive, `2+` = boosted).
+    pub bonus_multiplier: u32,
     /// Current number of consecutive destructible brick hits without a combo break.
     pub consecutive_hits: u32,
     /// Peak combo multiplier achieved during the current run.
@@ -142,12 +144,38 @@ impl ScoreState {
             score: 0,
             high_score,
             combo_multiplier: MIN_COMBO_MULTIPLIER,
+            bonus_multiplier: MIN_COMBO_MULTIPLIER,
             consecutive_hits: 0,
             max_combo_reached: MIN_COMBO_MULTIPLIER,
             bricks_destroyed: 0,
             config,
             high_score_dirty: false,
         }
+    }
+
+    /// Sets the active timed bonus score multiplier (clamped to at least `1`).
+    pub fn set_bonus_multiplier(&mut self, multiplier: u32) {
+        self.bonus_multiplier = multiplier.max(MIN_COMBO_MULTIPLIER);
+    }
+
+    /// Returns the combined active score multiplier (`combo_multiplier * bonus_multiplier`).
+    pub const fn effective_multiplier(&self) -> u32 {
+        let combo = if self.combo_multiplier < MIN_COMBO_MULTIPLIER {
+            MIN_COMBO_MULTIPLIER
+        } else {
+            self.combo_multiplier
+        };
+        let bonus = if self.bonus_multiplier < MIN_COMBO_MULTIPLIER {
+            MIN_COMBO_MULTIPLIER
+        } else {
+            self.bonus_multiplier
+        };
+        combo.saturating_mul(bonus)
+    }
+
+    /// Returns `true` when a timed score-multiplier boost (`x2` or higher) is active.
+    pub const fn is_bonus_multiplier_active(&self) -> bool {
+        self.bonus_multiplier > MIN_COMBO_MULTIPLIER
     }
 
     /// Applies a persisted high score loaded from storage without marking it dirty.
@@ -215,12 +243,13 @@ impl ScoreState {
         }
 
         let base_points = brick_hit_base_points(kind, destroyed);
-        let awarded_points = base_points.saturating_mul(self.combo_multiplier);
+        let multiplier = self.effective_multiplier();
+        let awarded_points = base_points.saturating_mul(multiplier);
         let new_high_score = self.add_raw_points(awarded_points);
 
         ScoreAward {
             base_points,
-            multiplier: self.combo_multiplier,
+            multiplier,
             awarded_points,
             consecutive_hits: self.consecutive_hits,
             new_high_score,
@@ -245,10 +274,10 @@ impl ScoreState {
     }
 
     /// Awards non-brick bonus points (e.g. from `BonusScore` pickups or sector clears),
-    /// optionally scaled by the active `combo_multiplier`.
+    /// optionally scaled by the active effective multiplier (`combo_multiplier * bonus_multiplier`).
     pub fn award_bonus_points(&mut self, base_points: u32, apply_combo: bool) -> ScoreAward {
         let multiplier = if apply_combo {
-            self.combo_multiplier.max(MIN_COMBO_MULTIPLIER)
+            self.effective_multiplier()
         } else {
             MIN_COMBO_MULTIPLIER
         };
@@ -287,6 +316,7 @@ impl ScoreState {
         self.score = 0;
         self.consecutive_hits = 0;
         self.combo_multiplier = MIN_COMBO_MULTIPLIER;
+        self.bonus_multiplier = MIN_COMBO_MULTIPLIER;
         self.max_combo_reached = MIN_COMBO_MULTIPLIER;
         self.bricks_destroyed = 0;
     }

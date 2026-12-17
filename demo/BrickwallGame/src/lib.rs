@@ -46,11 +46,19 @@ mod tests {
         step_ball_with_bricks,
     };
     use crate::powerups::{
-        CollectedPowerUp, DEFAULT_DROP_RNG_SEED, DEFAULT_MAX_CONCURRENT_POWERUPS,
-        DEFAULT_POWERUP_FALL_SPEED, DEFAULT_POWERUP_HEIGHT, DEFAULT_POWERUP_MAX_FALL_SPEED,
-        DEFAULT_POWERUP_WIDTH, DropRng, FallingPowerUp, PowerUpDropConfig, PowerUpDropWeights,
-        PowerUpKind, PowerUpStepOutcome, spawn_powerup_at, step_falling_powerup,
-        step_falling_powerups, try_spawn_powerup_from_brick,
+        ActiveModule, ActiveModules, CollectedPowerUp, DEFAULT_BONUS_SCORE_INSTANT_POINTS,
+        DEFAULT_DROP_RNG_SEED, DEFAULT_INTEGRITY_FULL_BONUS_POINTS, DEFAULT_LASER_BASE_COOLDOWN,
+        DEFAULT_LASER_DURATION, DEFAULT_LASER_MAX_DURATION, DEFAULT_LASER_MAX_STACKS,
+        DEFAULT_LASER_MIN_COOLDOWN, DEFAULT_MAX_ACTIVE_BALLS, DEFAULT_MAX_ACTIVE_LASERS,
+        DEFAULT_MAX_CONCURRENT_POWERUPS, DEFAULT_MULTIBALL_SPAWN_COUNT,
+        DEFAULT_OVERSIZED_BASE_WIDTH_MULTIPLIER, DEFAULT_OVERSIZED_DURATION,
+        DEFAULT_OVERSIZED_MAX_DURATION, DEFAULT_OVERSIZED_MAX_STACKS, DEFAULT_POWERUP_FALL_SPEED,
+        DEFAULT_POWERUP_HEIGHT, DEFAULT_POWERUP_MAX_FALL_SPEED, DEFAULT_POWERUP_WIDTH,
+        DEFAULT_SCORE_BOOST_DURATION, DEFAULT_SCORE_BOOST_MAX_STACKS, DropRng, FallingPowerUp,
+        ModuleEffectsConfig, PowerUpDropConfig, PowerUpDropWeights, PowerUpEffectOutcome,
+        PowerUpKind, PowerUpStepOutcome, compute_effective_paddle_width, laser_emitter_xs,
+        spawn_laser_volley, spawn_multiball_clones, spawn_powerup_at, step_falling_powerup,
+        step_falling_powerups, step_lasers_with_bricks, try_spawn_powerup_from_brick,
     };
     use crate::render::create_virtual_camera;
 
@@ -277,6 +285,7 @@ mod tests {
             move_right: false,
             pointer_x: Some(512.0),
             launch_or_fire: true,
+            fire_held: true,
             pause_pressed: true,
             restart_pressed: true,
             return_to_title_pressed: true,
@@ -288,6 +297,7 @@ mod tests {
             move_right: false,
             pointer_x: None,
             launch_or_fire: false,
+            fire_held: false,
             pause_pressed: false,
             restart_pressed: false,
             return_to_title_pressed: false,
@@ -4183,5 +4193,667 @@ mod tests {
         assert_eq!(state.powerups_spawned, 0);
         assert_eq!(state.powerups_collected, 0);
         assert_eq!(state.powerups_missed, 0);
+    }
+
+    #[test]
+    fn active_modules_stacking_duration_capping_hud_labels_and_expiration() {
+        let mut modules = ActiveModules::default();
+        assert_eq!(modules.stacks(PowerUpKind::OversizedBeam), 0);
+        assert_eq!(modules.remaining_seconds(PowerUpKind::OversizedBeam), 0.0);
+
+        // Stack 1 activation
+        let m1 = modules.activate_or_stack(PowerUpKind::OversizedBeam, 10.0, 5.0, 18.0, 3);
+        assert_eq!(m1.stacks, 1);
+        assert!((m1.remaining_seconds - 10.0).abs() < 1e-5);
+        assert!((m1.remaining_ratio() - 1.0).abs() < 1e-5);
+        assert_eq!(m1.hud_label().as_deref(), Some("OVERSIZED [BEAM]"));
+
+        // Tick down 2.0s -> 8.0s left, then stack 2 extends by +5.0s -> 13.0s
+        assert!(modules.tick_and_collect_expired(2.0).is_empty());
+        let m2 = modules.activate_or_stack(PowerUpKind::OversizedBeam, 10.0, 5.0, 18.0, 3);
+        assert_eq!(m2.stacks, 2);
+        assert!((m2.remaining_seconds - 13.0).abs() < 1e-5);
+        assert_eq!(m2.hud_label().as_deref(), Some("OVERSIZED [BEAM] x2"));
+
+        // Stack 3 extends +5.0s -> 18.0s (cap), stack 4 stays capped at 3 stacks & 18.0s
+        let m3 = modules.activate_or_stack(PowerUpKind::OversizedBeam, 10.0, 5.0, 18.0, 3);
+        assert_eq!(m3.stacks, 3);
+        assert!((m3.remaining_seconds - 18.0).abs() < 1e-5);
+        let m4 = modules.activate_or_stack(PowerUpKind::OversizedBeam, 10.0, 5.0, 18.0, 3);
+        assert_eq!(m4.stacks, 3);
+        assert!((m4.remaining_seconds - 18.0).abs() < 1e-5);
+
+        // BonusScore HUD badge shows BONUS [x2] .. BONUS [x4]
+        let b1 = modules.activate_or_stack(PowerUpKind::BonusScore, 6.0, 4.0, 15.0, 3);
+        assert_eq!(b1.hud_label().as_deref(), Some("BONUS [x2]"));
+        let b2 = modules.activate_or_stack(PowerUpKind::BonusScore, 6.0, 4.0, 15.0, 3);
+        assert_eq!(b2.hud_label().as_deref(), Some("BONUS [x3]"));
+
+        // Invalid dt values are safely ignored
+        assert!(modules.tick_and_collect_expired(0.0).is_empty());
+        assert!(modules.tick_and_collect_expired(-2.0).is_empty());
+        assert!(modules.tick_and_collect_expired(f32::NAN).is_empty());
+        assert_eq!(modules.stacks(PowerUpKind::OversizedBeam), 3);
+
+        // BonusScore expires first while OversizedBeam stays active
+        let expired_first = modules.tick_and_collect_expired(10.5);
+        assert_eq!(expired_first, vec![PowerUpKind::BonusScore]);
+        assert!(!modules.is_active(PowerUpKind::BonusScore));
+        assert!(modules.is_active(PowerUpKind::OversizedBeam));
+        assert!(modules.get(PowerUpKind::OversizedBeam).unwrap().remaining_ratio() < 0.5);
+
+        // Instant-only kinds return None for HUD module labels
+        assert_eq!(ActiveModule::new(PowerUpKind::MultiBall, 5.0).hud_label(), None);
+        assert_eq!(ActiveModule::new(PowerUpKind::IntegrityRepair, 5.0).hud_label(), None);
+
+        // Config sanitization recovers safely from NaN / zero / negative fields
+        let broken_cfg = ModuleEffectsConfig {
+            oversized_duration: f32::NAN,
+            oversized_max_stacks: 0,
+            oversized_base_width_multiplier: 0.2,
+            laser_speed: -100.0,
+            laser_min_cooldown: 0.0,
+            max_active_balls: 0,
+            multiball_spread_angle_deg: f32::INFINITY,
+            ..ModuleEffectsConfig::default()
+        };
+        let sanitized = broken_cfg.sanitized();
+        assert_eq!(sanitized.oversized_duration, DEFAULT_OVERSIZED_DURATION);
+        assert_eq!(sanitized.oversized_max_stacks, 1);
+        assert_eq!(
+            sanitized.oversized_base_width_multiplier,
+            DEFAULT_OVERSIZED_BASE_WIDTH_MULTIPLIER
+        );
+        assert_eq!(sanitized.laser_min_cooldown, DEFAULT_LASER_MIN_COOLDOWN);
+        assert_eq!(sanitized.max_active_balls, 1);
+        assert!(sanitized.timed_module_params(PowerUpKind::OversizedBeam).is_some());
+        assert!(sanitized.timed_module_params(PowerUpKind::LaserExt).is_some());
+        assert!(sanitized.timed_module_params(PowerUpKind::BonusScore).is_some());
+        assert!(sanitized.timed_module_params(PowerUpKind::MultiBall).is_none());
+        assert!(sanitized.timed_module_params(PowerUpKind::IntegrityRepair).is_none());
+    }
+
+    #[test]
+    fn oversized_beam_widens_stacks_clamps_to_walls_and_restores_on_expiry() {
+        let mut state = GameState::new();
+        state.phase = GamePhase::Playing;
+        let base_w = state.paddle.base_width;
+        let pf = state.playfield;
+
+        // Place paddle flush against the right playfield wall before widening.
+        state.paddle.set_center_x_clamped(pf.right(), &pf);
+        assert!((state.paddle.bounds.right() - pf.right()).abs() < 1e-4);
+
+        // Stack 1 widens paddle to 1.35x and keeps it clamped inside the right wall.
+        let out1 = state.apply_powerup(PowerUpKind::OversizedBeam);
+        let expected_w1 = compute_effective_paddle_width(base_w, 1, &pf, &state.module_effects);
+        assert!(expected_w1 > base_w);
+        assert_eq!(
+            out1,
+            PowerUpEffectOutcome::OversizedBeam {
+                stacks: 1,
+                remaining_seconds: DEFAULT_OVERSIZED_DURATION,
+                paddle_width: expected_w1,
+            }
+        );
+        assert!((state.paddle.bounds.width - expected_w1).abs() < 1e-4);
+        assert!(state.paddle.bounds.right() <= pf.right() + 1e-4);
+        assert!(state.paddle.bounds.left() >= pf.left() - 1e-4);
+
+        // Stack 2 & 3 progressively widen paddle up to stack cap; 4th stays capped.
+        let out2 = state.apply_powerup(PowerUpKind::OversizedBeam);
+        let expected_w2 = compute_effective_paddle_width(base_w, 2, &pf, &state.module_effects);
+        assert!(expected_w2 > expected_w1);
+        assert!(matches!(
+            out2,
+            PowerUpEffectOutcome::OversizedBeam { stacks: 2, paddle_width, .. }
+            if (paddle_width - expected_w2).abs() < 1e-4
+        ));
+
+        let out3 = state.apply_powerup(PowerUpKind::OversizedBeam);
+        let expected_w3 = compute_effective_paddle_width(base_w, 3, &pf, &state.module_effects);
+        assert!(expected_w3 > expected_w2);
+        assert!(matches!(
+            out3,
+            PowerUpEffectOutcome::OversizedBeam { stacks: 3, paddle_width, remaining_seconds }
+            if (paddle_width - expected_w3).abs() < 1e-4
+                && (remaining_seconds - DEFAULT_OVERSIZED_MAX_DURATION).abs() < 1e-4
+        ));
+
+        let out4 = state.apply_powerup(PowerUpKind::OversizedBeam);
+        assert!(matches!(
+            out4,
+            PowerUpEffectOutcome::OversizedBeam { stacks, paddle_width, remaining_seconds }
+            if stacks == DEFAULT_OVERSIZED_MAX_STACKS
+                && (paddle_width - expected_w3).abs() < 1e-4
+                && (remaining_seconds - DEFAULT_OVERSIZED_MAX_DURATION).abs() < 1e-4
+        ));
+
+        // Keep ball safely hovering while pausing and verifying timer/width freeze.
+        state.balls = vec![Ball::free(Vec2::new(pf.area.center().x, 360.0), Vec2::new(0.0, -260.0))];
+        assert!(state.pause());
+        state.update(5.0, &InputState::default());
+        assert!((state.paddle.bounds.width - expected_w3).abs() < 1e-4);
+        assert!(
+            (state.active_modules.remaining_seconds(PowerUpKind::OversizedBeam)
+                - DEFAULT_OVERSIZED_MAX_DURATION)
+                .abs()
+                < 1e-4
+        );
+        assert!(state.resume());
+
+        // Expire module cleanly and confirm paddle shrinks back to base_width inside walls.
+        state.active_modules.tick(DEFAULT_OVERSIZED_MAX_DURATION - 0.1);
+        state.update(0.25, &InputState::default());
+        assert!(!state.active_modules.is_active(PowerUpKind::OversizedBeam));
+        assert!((state.paddle.bounds.width - base_w).abs() < 1e-4);
+        assert!(state.paddle.bounds.left() >= pf.left() - 1e-4);
+        assert!(state.paddle.bounds.right() <= pf.right() + 1e-4);
+    }
+
+    #[test]
+    fn laser_ext_fires_volleys_stacks_cooldown_and_hits_bricks_without_tunneling() {
+        let mut state = GameState::new();
+        state.phase = GamePhase::Playing;
+        let pf = state.playfield;
+        state.balls = vec![Ball::free(
+            Vec2::new(pf.left() + 40.0, 380.0),
+            Vec2::new(0.0, -260.0),
+        )];
+        state.bricks = vec![
+            // Vertically stacked pair above the left laser emitter to verify bottom-up impact order.
+            Brick::new(BrickKind::Terracotta, Rect::new(500.0, 260.0, 120.0, 14.0)),
+            Brick::new(BrickKind::Terracotta, Rect::new(500.0, 240.0, 120.0, 14.0)),
+            // Reinforced Stone (2 HP) and indestructible Steel Grate
+            Brick::new(BrickKind::ReinforcedStone, Rect::new(660.0, 260.0, 120.0, 24.0)),
+            Brick::new(BrickKind::SteelGrate, Rect::new(340.0, 260.0, 120.0, 24.0)),
+        ];
+
+        // Inactive LASER [EXT] cannot fire.
+        assert_eq!(state.try_fire_lasers(), 0);
+        assert!(state.lasers.is_empty());
+
+        // Activate stack 1: twin wing blasters at base cooldown.
+        let out1 = state.apply_powerup(PowerUpKind::LaserExt);
+        assert_eq!(
+            out1,
+            PowerUpEffectOutcome::LaserExt {
+                stacks: 1,
+                remaining_seconds: DEFAULT_LASER_DURATION,
+                fire_cooldown_seconds: DEFAULT_LASER_BASE_COOLDOWN,
+                bolts_per_volley: 2,
+            }
+        );
+        assert_eq!(state.laser_emitter_xs().len(), 2);
+
+        // Tap launch_or_fire fires 2 bolts and starts cooldown; immediate second press is rate-limited.
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.lasers.len(), 2);
+        assert_eq!(state.lasers_fired, 2);
+        assert!(state.laser_cooldown > 0.0);
+        assert_eq!(state.try_fire_lasers(), 0);
+
+        // Holding fire_held fires again once cooldown elapses.
+        let mut fired_second_volley = false;
+        for _ in 0..30 {
+            state.balls = vec![Ball::free(
+                Vec2::new(pf.left() + 40.0, 380.0),
+                Vec2::new(0.0, -260.0),
+            )];
+            state.update(
+                FIXED_TIMESTEP_DT,
+                &InputState {
+                    fire_held: true,
+                    ..InputState::default()
+                },
+            );
+            if state.lasers_fired >= 4 {
+                fired_second_volley = true;
+                break;
+            }
+        }
+        assert!(fired_second_volley, "holding fire_held should sustain laser volleys");
+
+        // Stack to tier 2 & 3: faster cooldown and triple-barrel volley at stack 3.
+        let out2 = state.apply_powerup(PowerUpKind::LaserExt);
+        let cd2 = match out2 {
+            PowerUpEffectOutcome::LaserExt {
+                stacks,
+                fire_cooldown_seconds,
+                bolts_per_volley,
+                ..
+            } => {
+                assert_eq!(stacks, 2);
+                assert_eq!(bolts_per_volley, 2);
+                assert!(fire_cooldown_seconds < DEFAULT_LASER_BASE_COOLDOWN);
+                fire_cooldown_seconds
+            }
+            other => panic!("expected LaserExt outcome, got {other:?}"),
+        };
+
+        let out3 = state.apply_powerup(PowerUpKind::LaserExt);
+        match out3 {
+            PowerUpEffectOutcome::LaserExt {
+                stacks,
+                remaining_seconds,
+                fire_cooldown_seconds,
+                bolts_per_volley,
+            } => {
+                assert_eq!(stacks, DEFAULT_LASER_MAX_STACKS);
+                assert!(remaining_seconds <= DEFAULT_LASER_MAX_DURATION + 1e-4);
+                assert!(fire_cooldown_seconds < cd2);
+                assert_eq!(bolts_per_volley, 3);
+            }
+            other => panic!("expected LaserExt outcome, got {other:?}"),
+        }
+        assert_eq!(state.laser_emitter_xs().len(), 3);
+        assert!(laser_emitter_xs(&state.paddle.bounds, 0).is_empty());
+        assert_eq!(laser_emitter_xs(&state.paddle.bounds, 2).len(), 2);
+        assert_eq!(laser_emitter_xs(&state.paddle.bounds, 3).len(), 3);
+
+        // Cap enforcement: spawn_laser_volley never exceeds max_active_lasers.
+        let capped = spawn_laser_volley(
+            &state.paddle.bounds,
+            3,
+            &pf,
+            DEFAULT_MAX_ACTIVE_LASERS - 1,
+            &state.module_effects,
+        );
+        assert_eq!(capped.len(), 1);
+
+        // Swept collision test: single fast bolt sweeping across BOTH stacked Terracotta bricks
+        // must strike ONLY the lower brick (index 0) and stop without piercing brick 1.
+        let mut stacked_bricks = vec![
+            Brick::new(BrickKind::Terracotta, Rect::new(500.0, 260.0, 80.0, 12.0)),
+            Brick::new(BrickKind::Terracotta, Rect::new(500.0, 240.0, 80.0, 12.0)),
+        ];
+        let mut fast_bolt = vec![LaserBolt {
+            bounds: Rect::new(538.0, 285.0, 5.0, 16.0),
+            velocity_y: -3_000.0, // Moves 50 px in 1/60s, spanning both bricks
+        }];
+        let sweep_events = step_lasers_with_bricks(
+            &mut fast_bolt,
+            FIXED_TIMESTEP_DT,
+            &pf,
+            &mut stacked_bricks,
+        );
+        assert!(fast_bolt.is_empty(), "bolt must despawn on brick impact");
+        assert_eq!(sweep_events.brick_hits.len(), 1);
+        assert_eq!(sweep_events.brick_hits[0].brick_index, 0);
+        assert!(!stacked_bricks[0].is_alive(), "lower brick must be destroyed");
+        assert!(stacked_bricks[1].is_alive(), "upper brick must remain shielded");
+
+        // SteelGrate absorbs bolt without damage; top wall despawns unobstructed bolt.
+        let mut grate_bricks = vec![Brick::new(
+            BrickKind::SteelGrate,
+            Rect::new(340.0, 260.0, 80.0, 20.0),
+        )];
+        let mut mixed_bolts = vec![
+            LaserBolt {
+                bounds: Rect::new(378.0, 284.0, 5.0, 16.0),
+                velocity_y: -800.0,
+            },
+            LaserBolt {
+                bounds: Rect::new(220.0, pf.top() + 4.0, 5.0, 16.0),
+                velocity_y: -800.0,
+            },
+        ];
+        let mixed_events = step_lasers_with_bricks(
+            &mut mixed_bolts,
+            FIXED_TIMESTEP_DT,
+            &pf,
+            &mut grate_bricks,
+        );
+        assert!(mixed_bolts.is_empty());
+        assert_eq!(mixed_events.brick_hits.len(), 1);
+        assert_eq!(mixed_events.brick_hits[0].outcome, BrickHitOutcome::Deflected);
+        assert!(grate_bricks[0].is_alive());
+        assert_eq!(mixed_events.wall_despawns, 1);
+
+        // Laser destroying the last destructible brick in GameState awards score and clears sector.
+        let mut clear_state = GameState::new();
+        clear_state.phase = GamePhase::Playing;
+        clear_state.bricks = vec![
+            Brick::new(BrickKind::Terracotta, Rect::new(560.0, 260.0, 80.0, 24.0)),
+            Brick::new(BrickKind::SteelGrate, Rect::new(320.0, 260.0, 80.0, 24.0)),
+        ];
+        clear_state.balls = vec![Ball::free(
+            Vec2::new(pf.left() + 40.0, 380.0),
+            Vec2::new(0.0, -260.0),
+        )];
+        clear_state.lasers = vec![LaserBolt {
+            bounds: Rect::new(598.0, 286.0, 5.0, 18.0),
+            velocity_y: -800.0,
+        }];
+        clear_state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert_eq!(clear_state.phase, GamePhase::SectorClear);
+        assert_eq!(clear_state.score.score, BrickKind::Terracotta.base_points());
+        assert_eq!(clear_state.last_laser_events.brick_hits.len(), 1);
+    }
+
+    #[test]
+    fn bonus_score_awards_instant_points_and_stacks_timed_score_multiplier() {
+        let mut state = GameState::new();
+        state.phase = GamePhase::Playing;
+        let pf = state.playfield;
+        state.balls = vec![Ball::free(
+            Vec2::new(pf.left() + 40.0, 380.0),
+            Vec2::new(0.0, -260.0),
+        )];
+
+        // Build combo x2 first (100 * 1 + 100 * 2 = 300).
+        state.score.record_brick_hit(BrickKind::Terracotta, true);
+        state.score.record_brick_hit(BrickKind::Terracotta, true);
+        assert_eq!(state.score.score, 300);
+        assert_eq!(state.score.combo_multiplier, 2);
+        assert_eq!(state.score.bonus_multiplier, 1);
+
+        // First BonusScore: awards instant 500 * combo(2) * bonus(1) = 1000, activates BONUS [x2].
+        let out1 = state.apply_powerup(PowerUpKind::BonusScore);
+        match out1 {
+            PowerUpEffectOutcome::BonusScore {
+                award,
+                stacks,
+                remaining_seconds,
+                bonus_multiplier,
+            } => {
+                assert_eq!(award.base_points, DEFAULT_BONUS_SCORE_INSTANT_POINTS);
+                assert_eq!(award.multiplier, 2);
+                assert_eq!(award.awarded_points, DEFAULT_BONUS_SCORE_INSTANT_POINTS * 2);
+                assert_eq!(stacks, 1);
+                assert!((remaining_seconds - DEFAULT_SCORE_BOOST_DURATION).abs() < 1e-4);
+                assert_eq!(bonus_multiplier, 2);
+            }
+            other => panic!("expected BonusScore outcome, got {other:?}"),
+        }
+        assert_eq!(state.score.score, 1_300);
+        assert_eq!(state.score.bonus_multiplier, 2);
+        assert_eq!(state.score.effective_multiplier(), 4);
+
+        // Brick hit while BONUS [x2] is active: combo becomes x3, effective = 3 * 2 = 6 -> +600.
+        let brick_award = state.score.record_brick_hit(BrickKind::Terracotta, true);
+        assert_eq!(brick_award.multiplier, 6);
+        assert_eq!(brick_award.awarded_points, 600);
+        assert_eq!(state.score.score, 1_900);
+
+        // Second BonusScore: instant award uses current effective (3 * 2 = 6 -> +3000) and stacks to x3.
+        let out2 = state.apply_powerup(PowerUpKind::BonusScore);
+        match out2 {
+            PowerUpEffectOutcome::BonusScore {
+                award,
+                stacks,
+                bonus_multiplier,
+                ..
+            } => {
+                assert_eq!(award.multiplier, 6);
+                assert_eq!(award.awarded_points, DEFAULT_BONUS_SCORE_INSTANT_POINTS * 6);
+                assert_eq!(stacks, 2);
+                assert_eq!(bonus_multiplier, 3);
+            }
+            other => panic!("expected BonusScore outcome, got {other:?}"),
+        }
+        assert_eq!(state.score.bonus_multiplier, 3);
+
+        // Third & fourth BonusScore cap at DEFAULT_SCORE_BOOST_MAX_STACKS (x4).
+        let _ = state.apply_powerup(PowerUpKind::BonusScore);
+        let out4 = state.apply_powerup(PowerUpKind::BonusScore);
+        assert!(matches!(
+            out4,
+            PowerUpEffectOutcome::BonusScore {
+                stacks,
+                bonus_multiplier,
+                ..
+            } if stacks == DEFAULT_SCORE_BOOST_MAX_STACKS && bonus_multiplier == 4
+        ));
+
+        // Expiring the timed module restores bonus_multiplier back to 1 on next update.
+        state.active_modules.tick(100.0);
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert!(!state.active_modules.is_active(PowerUpKind::BonusScore));
+        assert_eq!(state.score.bonus_multiplier, 1);
+        assert!(!state.score.is_bonus_multiplier_active());
+    }
+
+    #[test]
+    fn multiball_clones_balls_within_bounds_respects_cap_and_avoids_floor_traps() {
+        let mut state = GameState::new();
+        state.phase = GamePhase::Playing;
+        let pf = state.playfield;
+        let physics = state.ball_physics;
+
+        state.balls = vec![Ball::free(
+            Vec2::new(pf.area.center().x, 340.0),
+            Vec2::new(120.0, -DEFAULT_BALL_SPEED),
+        )];
+
+        // First MultiBall spawns DEFAULT_MULTIBALL_SPAWN_COUNT (2) -> 3 total balls.
+        let out1 = state.apply_powerup(PowerUpKind::MultiBall);
+        assert_eq!(
+            out1,
+            PowerUpEffectOutcome::MultiBall {
+                spawned_balls: DEFAULT_MULTIBALL_SPAWN_COUNT,
+                total_balls: 1 + DEFAULT_MULTIBALL_SPAWN_COUNT,
+            }
+        );
+        assert_eq!(state.balls.len(), 3);
+        for ball in &state.balls {
+            assert!(!ball.attached_to_paddle);
+            assert!(ball.position.x >= pf.left() + ball.radius - 1e-4);
+            assert!(ball.position.x <= pf.right() - ball.radius + 1e-4);
+            let speed = ball.velocity.length();
+            assert!(
+                speed >= physics.min_speed - 1e-3 && speed <= physics.max_speed + 1e-3,
+                "cloned ball speed {speed} out of bounds"
+            );
+            assert!(
+                ball.velocity.y.abs() >= speed * physics.min_vertical_ratio - 1e-3,
+                "cloned ball must obey minimum vertical speed ratio"
+            );
+        }
+        // Cloned balls fan out with distinct trajectories.
+        assert!((state.balls[1].velocity.x - state.balls[2].velocity.x).abs() > 10.0);
+
+        // Repeated MultiBall pickups cap cleanly at DEFAULT_MAX_ACTIVE_BALLS (6).
+        let out2 = state.apply_powerup(PowerUpKind::MultiBall);
+        assert_eq!(
+            out2,
+            PowerUpEffectOutcome::MultiBall {
+                spawned_balls: 2,
+                total_balls: 5,
+            }
+        );
+        let out3 = state.apply_powerup(PowerUpKind::MultiBall);
+        assert_eq!(
+            out3,
+            PowerUpEffectOutcome::MultiBall {
+                spawned_balls: 1,
+                total_balls: DEFAULT_MAX_ACTIVE_BALLS,
+            }
+        );
+        let out4 = state.apply_powerup(PowerUpKind::MultiBall);
+        assert_eq!(
+            out4,
+            PowerUpEffectOutcome::MultiBall {
+                spawned_balls: 0,
+                total_balls: DEFAULT_MAX_ACTIVE_BALLS,
+            }
+        );
+
+        // Floor-trap protection: reference ball plunging near miss line clones upward safely.
+        let mut floor_balls = vec![Ball::free(
+            Vec2::new(pf.right() - 2.0, pf.miss_line_y() - 6.0),
+            Vec2::new(90.0, 420.0),
+        )];
+        let spawned = spawn_multiball_clones(
+            &mut floor_balls,
+            &state.paddle,
+            &pf,
+            &physics,
+            &state.module_effects,
+        );
+        assert_eq!(spawned, DEFAULT_MULTIBALL_SPAWN_COUNT);
+        for clone in &floor_balls[1..] {
+            assert!(clone.velocity.y < 0.0, "clones near miss line must launch upward");
+            assert!(clone.position.x <= pf.right() - clone.radius + 1e-4);
+            assert!(clone.position.y < pf.miss_line_y() - clone.radius);
+        }
+
+        // Attached-only fallback spawns free upward balls above the paddle.
+        let mut attached_only = vec![Ball::resting_on(&state.paddle)];
+        let spawned_from_paddle = spawn_multiball_clones(
+            &mut attached_only,
+            &state.paddle,
+            &pf,
+            &physics,
+            &state.module_effects,
+        );
+        assert_eq!(spawned_from_paddle, DEFAULT_MULTIBALL_SPAWN_COUNT);
+        assert!(attached_only[1..].iter().all(|b| !b.attached_to_paddle && b.velocity.y < 0.0));
+    }
+
+    #[test]
+    fn integrity_repair_restores_up_to_cap_and_awards_overflow_bonus_when_full() {
+        let mut state = GameState::new();
+        state.phase = GamePhase::Playing;
+        state.integrity = 1;
+        assert_eq!(state.integrity_status(), IntegrityStatus::Critical);
+
+        // 1 -> 2 (Degraded), no overflow score
+        let out1 = state.apply_powerup(PowerUpKind::IntegrityRepair);
+        assert_eq!(
+            out1,
+            PowerUpEffectOutcome::IntegrityRepair {
+                repaired_amount: 1,
+                current_integrity: 2,
+                overflow_award: None,
+            }
+        );
+        assert_eq!(state.integrity, 2);
+        assert_eq!(state.score.score, 0);
+
+        // 2 -> 3 (Nominal), no overflow score
+        let out2 = state.apply_powerup(PowerUpKind::IntegrityRepair);
+        assert_eq!(
+            out2,
+            PowerUpEffectOutcome::IntegrityRepair {
+                repaired_amount: 1,
+                current_integrity: 3,
+                overflow_award: None,
+            }
+        );
+        assert_eq!(state.integrity, 3);
+        assert_eq!(state.integrity_status(), IntegrityStatus::Nominal);
+
+        // Already full (3/3): stays capped and converts overflow into bonus score scaled by multiplier.
+        state.score.set_bonus_multiplier(2);
+        let out3 = state.apply_powerup(PowerUpKind::IntegrityRepair);
+        match out3 {
+            PowerUpEffectOutcome::IntegrityRepair {
+                repaired_amount,
+                current_integrity,
+                overflow_award: Some(award),
+            } => {
+                assert_eq!(repaired_amount, 0);
+                assert_eq!(current_integrity, 3);
+                assert_eq!(award.base_points, DEFAULT_INTEGRITY_FULL_BONUS_POINTS);
+                assert_eq!(award.multiplier, 2);
+                assert_eq!(award.awarded_points, DEFAULT_INTEGRITY_FULL_BONUS_POINTS * 2);
+            }
+            other => panic!("expected IntegrityRepair overflow award, got {other:?}"),
+        }
+        assert_eq!(state.score.score, DEFAULT_INTEGRITY_FULL_BONUS_POINTS * 2);
+    }
+
+    #[test]
+    fn end_to_end_falling_powerup_collection_triggers_stacked_module_effects_and_resets_cleanly() {
+        let mut state = GameState::new();
+        state.phase = GamePhase::Playing;
+        state.integrity = 2;
+        let pf = state.playfield;
+        let px = state.paddle.center_x();
+        let py = state.paddle.bounds.top() - 10.0;
+
+        // Place target bricks directly above the widened paddle wing emitters + a keeper brick.
+        state.bricks = vec![
+            Brick::new(BrickKind::Terracotta, Rect::new(px - 140.0, 260.0, 280.0, 24.0)),
+            Brick::new(BrickKind::Terracotta, Rect::new(pf.left() + 20.0, 140.0, 60.0, 24.0)),
+        ];
+        state.balls = vec![Ball::free(
+            Vec2::new(pf.left() + 40.0, 380.0),
+            Vec2::new(0.0, -260.0),
+        )];
+
+        // Spawn falling OversizedBeam, LaserExt, BonusScore, MultiBall, and IntegrityRepair right above paddle.
+        for kind in PowerUpKind::ALL {
+            state.spawn_powerup(kind, Vec2::new(px, py));
+        }
+        assert_eq!(state.falling_powerups.len(), 5);
+
+        // Single fixed tick collects all 5 falling power-ups and executes every effect!
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert!(state.falling_powerups.is_empty());
+        assert_eq!(state.powerups_collected, 5);
+        assert_eq!(state.last_module_outcomes.len(), 5);
+        assert!(state.active_modules.is_active(PowerUpKind::OversizedBeam));
+        assert!(state.active_modules.is_active(PowerUpKind::LaserExt));
+        assert!(state.active_modules.is_active(PowerUpKind::BonusScore));
+        assert!(state.paddle.bounds.width > state.paddle.base_width);
+        assert_eq!(state.balls.len(), 1 + DEFAULT_MULTIBALL_SPAWN_COUNT);
+        assert_eq!(state.integrity, 3);
+        assert_eq!(state.score.bonus_multiplier, 2);
+        assert_eq!(state.score.score, DEFAULT_BONUS_SCORE_INSTANT_POINTS);
+
+        // Fire LASER [EXT] while OVERSIZED [BEAM] and BONUS [x2] are active together!
+        let score_before_laser = state.score.score;
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.lasers.len(), 2);
+
+        // Advance until lasers strike the wide Terracotta brick, earning boosted x2 score.
+        let mut laser_hit = false;
+        for _ in 0..45 {
+            state.balls = vec![Ball::free(
+                Vec2::new(pf.left() + 40.0, 380.0),
+                Vec2::new(0.0, -260.0),
+            )];
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            if !state.bricks[0].is_alive() {
+                laser_hit = true;
+                break;
+            }
+        }
+        assert!(laser_hit, "active paddle lasers should travel upward and break target brick");
+        assert!(
+            state.score.score >= score_before_laser + BrickKind::Terracotta.base_points() * 2,
+            "laser brick kill must benefit from active BONUS [x2] multiplier"
+        );
+
+        // Ball loss resets active modules, paddle width, laser cooldown, and bonus multiplier.
+        state.handle_ball_loss();
+        assert!(state.active_modules.modules.is_empty());
+        assert!(state.lasers.is_empty());
+        assert_eq!(state.laser_cooldown, 0.0);
+        assert_eq!(state.score.bonus_multiplier, 1);
+        assert!((state.paddle.bounds.width - state.paddle.base_width).abs() < 1e-4);
+
+        // Full restart resets lasers_fired and all module state cleanly while preserving high score.
+        let best = state.score.high_score;
+        state.restart_game();
+        assert_eq!(state.lasers_fired, 0);
+        assert_eq!(state.laser_cooldown, 0.0);
+        assert!(state.last_laser_events.is_empty());
+        assert!(state.last_module_outcomes.is_empty());
+        assert_eq!(state.score.high_score, best);
     }
 }

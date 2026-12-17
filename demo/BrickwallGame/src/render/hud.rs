@@ -114,17 +114,46 @@ pub fn render_hud(state: &GameState) {
         combo_value_color,
     );
 
-    // Bottom-right: Active modules summary
-    let module_labels: Vec<&str> = state
+    if state.score.is_bonus_multiplier_active() {
+        let boost_text = format!("BOOST x{}", state.score.bonus_multiplier);
+        let boost_dims = measure_text(&boost_text, None, 16, 1.0);
+        let boost_y = combo_y + combo_h + 22.0;
+        draw_rectangle(combo_x, combo_y + combo_h + 4.0, combo_w, 24.0, HUD_PANEL_BG);
+        draw_rectangle_lines(
+            combo_x,
+            combo_y + combo_h + 4.0,
+            combo_w,
+            24.0,
+            1.2,
+            HUD_ACCENT_AMBER,
+        );
+        draw_text(
+            &boost_text,
+            combo_x + (combo_w - boost_dims.width) * 0.5,
+            boost_y,
+            16.0,
+            HUD_ACCENT_AMBER,
+        );
+    }
+
+    // Bottom-right: Active modules summary with stack levels & remaining timers
+    let module_entries: Vec<String> = state
         .active_modules
         .modules
         .iter()
-        .filter_map(|m| m.kind.module_label())
+        .filter(|m| m.is_active())
+        .filter_map(|m| {
+            let label = m.hud_label()?;
+            Some(format!("{label} ({:.0}s)", m.remaining_seconds.ceil()))
+        })
         .collect();
-    let modules_text = if module_labels.is_empty() {
-        "MODULES: NONE".to_string()
+    let (modules_text, modules_color) = if module_entries.is_empty() {
+        ("MODULES: NONE".to_string(), HUD_MUTED)
     } else {
-        format!("MODULES: {}", module_labels.join(" | "))
+        (
+            format!("MODULES: {}", module_entries.join(" | ")),
+            HUD_ACCENT_AMBER,
+        )
     };
     let mod_dims = measure_text(&modules_text, None, 18, 1.0);
     draw_text(
@@ -132,7 +161,7 @@ pub fn render_hud(state: &GameState) {
         VIRTUAL_WIDTH - mod_dims.width - 24.0,
         VIRTUAL_HEIGHT - 18.0,
         18.0,
-        HUD_MUTED,
+        modules_color,
     );
 }
 

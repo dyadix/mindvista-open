@@ -39,8 +39,11 @@ use crate::physics::{
     step_ball_with_bricks,
 };
 use crate::powerups::{
-    ActiveModules, CollectedPowerUp, DropRng, FallingPowerUp, PowerUpDropConfig, PowerUpKind,
-    PowerUpStepEvents, spawn_powerup_at, step_falling_powerups, try_spawn_powerup_from_brick,
+    ActiveModules, CollectedPowerUp, DropRng, FallingPowerUp, LaserStepEvents, ModuleEffectsConfig,
+    PowerUpDropConfig, PowerUpEffectOutcome, PowerUpKind, PowerUpStepEvents,
+    compute_effective_paddle_width, laser_emitter_xs, spawn_laser_volley, spawn_multiball_clones,
+    spawn_powerup_at, step_falling_powerups, step_lasers_with_bricks,
+    try_spawn_powerup_from_brick,
 };
 
 /// Canonical virtual canvas width (16:9 desktop aspect ratio).
@@ -56,6 +59,8 @@ pub struct InputState {
     /// Optional mouse X coordinate in virtual playfield space when pointer moved.
     pub pointer_x: Option<f32>,
     pub launch_or_fire: bool,
+    /// Continuous hold state for Space / Enter / Left Mouse Button (sustained `LASER [EXT]` fire).
+    pub fire_held: bool,
     pub pause_pressed: bool,
     pub restart_pressed: bool,
     pub return_to_title_pressed: bool,
@@ -275,6 +280,11 @@ pub struct GameState {
     pub lasers: Vec<LaserBolt>,
     pub falling_powerups: Vec<FallingPowerUp>,
     pub active_modules: ActiveModules,
+    pub module_effects: ModuleEffectsConfig,
+    pub laser_cooldown: f32,
+    pub lasers_fired: u32,
+    pub last_laser_events: LaserStepEvents,
+    pub last_module_outcomes: Vec<PowerUpEffectOutcome>,
     pub powerup_drops: PowerUpDropConfig,
     pub powerup_rng: DropRng,
     pub last_powerup_events: PowerUpStepEvents,
@@ -328,6 +338,11 @@ impl GameState {
             lasers: Vec::new(),
             falling_powerups: Vec::new(),
             active_modules: ActiveModules::default(),
+            module_effects: ModuleEffectsConfig::default(),
+            laser_cooldown: 0.0,
+            lasers_fired: 0,
+            last_laser_events: LaserStepEvents::default(),
+            last_module_outcomes: Vec::new(),
             powerup_drops: PowerUpDropConfig::default(),
             powerup_rng: DropRng::default(),
             last_powerup_events: PowerUpStepEvents::default(),
@@ -604,6 +619,147 @@ impl GameState {
         Some(pickup)
     }
 
+    /// Computes the target paddle width derived from active `OVERSIZED [BEAM]` stacks.
+    pub fn effective_paddle_width(&self) -> f32 {
+        compute_effective_paddle_width(
+            self.paddle.base_width,
+            self.active_modules.stacks(PowerUpKind::OversizedBeam),
+            &self.playfield,
+            &self.module_effects,
+        )
+    }
+
+    /// Computes the active bonus score multiplier derived from `BonusScore` module stacks.
+    pub fn effective_bonus_multiplier(&self) -> u32 {
+        self.module_effects
+            .score_bonus_multiplier_for_stacks(self.active_modules.stacks(PowerUpKind::BonusScore))
+    }
+
+    /// Horizontal X coordinates of currently mounted `LASER [EXT]` paddle emitters (empty if inactive).
+    pub fn laser_emitter_xs(&self) -> Vec<f32> {
+        laser_emitter_xs(
+            &self.paddle.bounds,
+            self.active_modules.stacks(PowerUpKind::LaserExt),
+        )
+    }
+
+    /// Applies the gameplay effect for `kind` immediately (timed/stacked module activation,
+    /// paddle resize, laser blaster unlock, bonus score/multiplier boost, multi-ball split,
+    /// or System Integrity repair) and returns its structured [`PowerUpEffectOutcome`].
+    pub fn apply_powerup(&mut self, kind: PowerUpKind) -> PowerUpEffectOutcome {
+        let cfg = self.module_effects.sanitized();
+        match kind {
+            PowerUpKind::OversizedBeam => {
+                let module = self.active_modules.activate_or_stack(
+                    PowerUpKind::OversizedBeam,
+                    cfg.oversized_duration,
+                    cfg.oversized_stack_extension,
+                    cfg.oversized_max_duration,
+                    cfg.oversized_max_stacks,
+                );
+                let target_width = self.effective_paddle_width();
+                self.paddle.set_width_clamped(target_width, &self.playfield);
+                PowerUpEffectOutcome::OversizedBeam {
+                    stacks: module.stacks,
+                    remaining_seconds: module.remaining_seconds,
+                    paddle_width: self.paddle.bounds.width,
+                }
+            }
+            PowerUpKind::LaserExt => {
+                let module = self.active_modules.activate_or_stack(
+                    PowerUpKind::LaserExt,
+                    cfg.laser_duration,
+                    cfg.laser_stack_extension,
+                    cfg.laser_max_duration,
+                    cfg.laser_max_stacks,
+                );
+                let cooldown = cfg.laser_cooldown_for_stacks(module.stacks);
+                self.laser_cooldown = self.laser_cooldown.min(cooldown);
+                let bolts_per_volley = laser_emitter_xs(&self.paddle.bounds, module.stacks).len();
+                PowerUpEffectOutcome::LaserExt {
+                    stacks: module.stacks,
+                    remaining_seconds: module.remaining_seconds,
+                    fire_cooldown_seconds: cooldown,
+                    bolts_per_volley,
+                }
+            }
+            PowerUpKind::BonusScore => {
+                let award = self
+                    .score
+                    .award_bonus_points(cfg.bonus_score_instant_points, true);
+                let module = self.active_modules.activate_or_stack(
+                    PowerUpKind::BonusScore,
+                    cfg.score_boost_duration,
+                    cfg.score_boost_stack_extension,
+                    cfg.score_boost_max_duration,
+                    cfg.score_boost_max_stacks,
+                );
+                let bonus_multiplier = cfg.score_bonus_multiplier_for_stacks(module.stacks);
+                self.score.set_bonus_multiplier(bonus_multiplier);
+                PowerUpEffectOutcome::BonusScore {
+                    award,
+                    stacks: module.stacks,
+                    remaining_seconds: module.remaining_seconds,
+                    bonus_multiplier,
+                }
+            }
+            PowerUpKind::MultiBall => {
+                let spawned_balls = spawn_multiball_clones(
+                    &mut self.balls,
+                    &self.paddle,
+                    &self.playfield,
+                    &self.ball_physics,
+                    &cfg,
+                );
+                PowerUpEffectOutcome::MultiBall {
+                    spawned_balls,
+                    total_balls: self.balls.len(),
+                }
+            }
+            PowerUpKind::IntegrityRepair => {
+                let repaired_amount = self.repair_integrity(cfg.integrity_repair_amount);
+                let overflow_award = if repaired_amount == 0 && cfg.integrity_full_bonus_points > 0
+                {
+                    Some(
+                        self.score
+                            .award_bonus_points(cfg.integrity_full_bonus_points, true),
+                    )
+                } else {
+                    None
+                };
+                PowerUpEffectOutcome::IntegrityRepair {
+                    repaired_amount,
+                    current_integrity: self.integrity,
+                    overflow_award,
+                }
+            }
+        }
+    }
+
+    /// Fires a paddle-mounted `LASER [EXT]` volley when the module is active and its cooldown is ready.
+    ///
+    /// Returns the number of laser bolts spawned (0 if inactive, on cooldown, or at the active bolt cap).
+    pub fn try_fire_lasers(&mut self) -> usize {
+        let stacks = self.active_modules.stacks(PowerUpKind::LaserExt);
+        if stacks == 0 || self.laser_cooldown > 0.0 {
+            return 0;
+        }
+        let bolts = spawn_laser_volley(
+            &self.paddle.bounds,
+            stacks,
+            &self.playfield,
+            self.lasers.len(),
+            &self.module_effects,
+        );
+        let fired = bolts.len();
+        if fired > 0 {
+            self.lasers.extend(bolts);
+            self.lasers_fired = self.lasers_fired.saturating_add(fired as u32);
+            self.laser_cooldown = self.module_effects.laser_cooldown_for_stacks(stacks);
+        }
+        fired
+    }
+
     /// Advances the simulation by one fixed step.
     pub fn update(&mut self, dt: f32, input: &InputState) {
         if !dt.is_finite() || dt <= 0.0 {
@@ -613,6 +769,8 @@ impl GameState {
         self.state_machine.sync_external_phase(self.phase);
         self.state_machine.tick_phase_elapsed(dt);
         self.last_powerup_events.clear();
+        self.last_laser_events.clear();
+        self.last_module_outcomes.clear();
 
         match self.phase {
             GamePhase::Title => {
@@ -637,11 +795,26 @@ impl GameState {
                     return;
                 }
                 self.active_modules.tick(dt);
+                self.sync_module_modifiers();
+                if self.active_modules.is_active(PowerUpKind::LaserExt) {
+                    self.laser_cooldown = (self.laser_cooldown - dt).max(0.0);
+                } else {
+                    self.laser_cooldown = 0.0;
+                }
                 self.update_paddle_and_attached_balls(dt, input);
                 if input.launch_or_fire {
-                    self.launch_attached_balls();
+                    let launched = self.launch_attached_balls();
+                    if launched == 0 {
+                        self.try_fire_lasers();
+                    }
+                } else if input.fire_held {
+                    self.try_fire_lasers();
                 }
                 self.update_falling_powerups(dt);
+                self.update_lasers(dt);
+                if self.phase != GamePhase::Playing {
+                    return;
+                }
                 self.update_free_balls(dt);
                 if self.phase == GamePhase::Playing && self.sector_progress().is_cleared() {
                     self.trigger_sector_clear();
@@ -721,10 +894,34 @@ impl GameState {
     }
 
     /// Dispatch hook invoked whenever the paddle collects a falling power-up.
-    ///
-    /// Timed and instant module gameplay effects (wider paddle, laser blasters, multi-ball,
-    /// bonus score/multiplier, integrity repair) attach here in the dedicated module-effects task.
-    fn on_powerup_collected(&mut self, _collected: CollectedPowerUp) {}
+    fn on_powerup_collected(&mut self, collected: CollectedPowerUp) {
+        let outcome = self.apply_powerup(collected.kind);
+        self.last_module_outcomes.push(outcome);
+    }
+
+    fn sync_module_modifiers(&mut self) {
+        let target_width = self.effective_paddle_width();
+        if (self.paddle.bounds.width - target_width).abs() > 1e-4 {
+            self.paddle.set_width_clamped(target_width, &self.playfield);
+        }
+        self.score
+            .set_bonus_multiplier(self.effective_bonus_multiplier());
+    }
+
+    fn update_lasers(&mut self, dt: f32) {
+        let events = step_lasers_with_bricks(&mut self.lasers, dt, &self.playfield, &mut self.bricks);
+        for hit in &events.brick_hits {
+            self.score.record_brick_outcome(hit.brick_kind, hit.outcome);
+            if hit.outcome.is_destroyed() {
+                self.try_spawn_powerup_for_brick(hit.brick_index);
+            }
+        }
+        self.last_laser_events = events;
+
+        if self.sector_progress().is_cleared() {
+            self.trigger_sector_clear();
+        }
+    }
 
     fn update_free_balls(&mut self, dt: f32) {
         let mut missed_indices = Vec::new();
@@ -794,7 +991,11 @@ impl GameState {
         self.powerups_spawned = 0;
         self.powerups_collected = 0;
         self.powerups_missed = 0;
+        self.lasers_fired = 0;
+        self.laser_cooldown = 0.0;
         self.last_powerup_events.clear();
+        self.last_laser_events.clear();
+        self.last_module_outcomes.clear();
         self.reset_integrity();
         self.score.reset_for_new_run();
         if !self.load_sector(0) {
@@ -817,18 +1018,26 @@ impl GameState {
         self.paddle = Paddle::centered_in(&self.playfield);
         self.balls = vec![Ball::resting_on(&self.paddle)];
         self.lasers.clear();
+        self.laser_cooldown = 0.0;
         self.falling_powerups.clear();
         self.last_powerup_events.clear();
+        self.last_laser_events.clear();
+        self.last_module_outcomes.clear();
         self.active_modules.clear();
         self.score.reset_combo();
+        self.score.set_bonus_multiplier(MIN_COMBO_MULTIPLIER);
     }
 
     fn trigger_game_over(&mut self) {
         self.balls.clear();
         self.lasers.clear();
+        self.laser_cooldown = 0.0;
         self.falling_powerups.clear();
         self.last_powerup_events.clear();
+        self.last_laser_events.clear();
+        self.last_module_outcomes.clear();
         self.active_modules.clear();
+        self.score.set_bonus_multiplier(MIN_COMBO_MULTIPLIER);
         self.paddle
             .set_width_clamped(self.paddle.base_width, &self.playfield);
         self.paddle.velocity_x = 0.0;

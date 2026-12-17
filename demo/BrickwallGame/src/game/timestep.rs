@@ -120,7 +120,7 @@ impl Default for FixedTimestep {
 
 /// Bridges per-render-frame desktop input sampling with a fixed-timestep simulation loop.
 ///
-/// - Continuous actions (`move_left`, `move_right`) always reflect the latest sampled frame.
+/// - Continuous actions (`move_left`, `move_right`, `fire_held`) always reflect the latest sampled frame.
 /// - Edge-triggered actions (`launch_or_fire`, `pause_pressed`, `restart_pressed`,
 ///   `return_to_title_pressed`) and mouse moves (`pointer_x`)
 ///   are latched across 0-step frames (e.g. 120/144 Hz displays) so presses are never dropped,
@@ -129,6 +129,7 @@ impl Default for FixedTimestep {
 pub struct InputLatch {
     move_left: bool,
     move_right: bool,
+    fire_held: bool,
     pending_pointer_x: Option<f32>,
     pending_launch_or_fire: bool,
     pending_pause_pressed: bool,
@@ -141,6 +142,7 @@ impl InputLatch {
     pub fn push_frame_input(&mut self, raw: InputState) {
         self.move_left = raw.move_left;
         self.move_right = raw.move_right;
+        self.fire_held = raw.fire_held;
 
         if raw.pointer_x.is_some() {
             self.pending_pointer_x = raw.pointer_x;
@@ -161,6 +163,7 @@ impl InputLatch {
             move_right: self.move_right,
             pointer_x: self.pending_pointer_x.take(),
             launch_or_fire: self.pending_launch_or_fire,
+            fire_held: self.fire_held,
             pause_pressed: self.pending_pause_pressed,
             restart_pressed: self.pending_restart_pressed,
             return_to_title_pressed: self.pending_return_to_title_pressed,
