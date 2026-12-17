@@ -19,7 +19,10 @@ mod tests {
         InputLatch, InputState, Paddle, VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT, VIRTUAL_WIDTH,
         VirtualViewport,
     };
-    use crate::levels::{Brick, BrickKind, SectorProgress};
+    use crate::levels::{
+        Brick, BrickDamageState, BrickDurability, BrickHitOutcome, BrickKind, BrickSurfaceDetail,
+        SectorProgress,
+    };
     use crate::physics::{
         ANTI_STUCK_HORIZONTAL_NUDGE_RATIO, BallAntiStuckState, BallPhysicsConfig,
         DEFAULT_BALL_RADIUS, DEFAULT_BALL_SPEED, DEFAULT_SERVE_ANGLE_DEG, MAX_BALL_SPEED,
@@ -1313,5 +1316,284 @@ mod tests {
         assert!(state.bricks[1].is_alive());
         assert_eq!(state.sector_progress().destroyed, 1);
         assert!((state.sector_progress().ratio() - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn brick_kind_specs_match_screenshot_archetypes_and_symbol_parsing() {
+        assert_eq!(
+            BrickKind::ALL,
+            [
+                BrickKind::Terracotta,
+                BrickKind::ReinforcedStone,
+                BrickKind::RivetedMetal,
+                BrickKind::SteelGrate,
+            ]
+        );
+
+        // Terracotta: standard 1-HP masonry brick.
+        let terracotta = BrickKind::Terracotta.spec();
+        assert_eq!(terracotta.name, "Terracotta");
+        assert_eq!(terracotta.symbol, 'T');
+        assert_eq!(terracotta.durability, BrickDurability::Destructible(1));
+        assert_eq!(BrickKind::Terracotta.max_hp(), 1);
+        assert!(BrickKind::Terracotta.is_destructible());
+        assert!(!BrickKind::Terracotta.has_cracked_state());
+        assert_eq!(terracotta.base_points, 100);
+        assert_eq!(terracotta.visual.surface, BrickSurfaceDetail::PlainMasonry);
+
+        // Reinforced stone: multi-HP block with visible cracked state.
+        let stone = BrickKind::ReinforcedStone.spec();
+        assert_eq!(stone.name, "Reinforced Stone");
+        assert_eq!(stone.symbol, 'S');
+        assert_eq!(stone.durability, BrickDurability::Destructible(2));
+        assert_eq!(BrickKind::ReinforcedStone.max_hp(), 2);
+        assert!(BrickKind::ReinforcedStone.is_destructible());
+        assert!(BrickKind::ReinforcedStone.has_cracked_state());
+        assert_eq!(stone.base_points, 200);
+        assert!(stone.chip_points > 0);
+        assert_eq!(stone.visual.surface, BrickSurfaceDetail::StoneBlock);
+
+        // Riveted metal: high-HP riveted steel plate.
+        let metal = BrickKind::RivetedMetal.spec();
+        assert_eq!(metal.name, "Riveted Metal");
+        assert_eq!(metal.symbol, 'M');
+        assert_eq!(metal.durability, BrickDurability::Destructible(3));
+        assert_eq!(BrickKind::RivetedMetal.max_hp(), 3);
+        assert!(BrickKind::RivetedMetal.is_destructible());
+        assert!(BrickKind::RivetedMetal.has_cracked_state());
+        assert_eq!(metal.base_points, 500);
+        assert!(metal.chip_points > stone.chip_points);
+        assert_eq!(metal.visual.surface, BrickSurfaceDetail::RivetedPlate);
+
+        // Steel grate: indestructible obstacle.
+        let grate = BrickKind::SteelGrate.spec();
+        assert_eq!(grate.name, "Steel Grate");
+        assert_eq!(grate.symbol, 'G');
+        assert_eq!(grate.durability, BrickDurability::Indestructible);
+        assert_eq!(BrickKind::SteelGrate.max_hp(), 0);
+        assert!(!BrickKind::SteelGrate.is_destructible());
+        assert!(!BrickKind::SteelGrate.has_cracked_state());
+        assert_eq!(grate.base_points, 0);
+        assert_eq!(grate.drop_chance, 0.0);
+        assert_eq!(grate.visual.surface, BrickSurfaceDetail::SteelGrate);
+
+        // Drop chances increase with destructible toughness and stay in [0, 1].
+        assert!(terracotta.drop_chance > 0.0);
+        assert!(stone.drop_chance > terracotta.drop_chance);
+        assert!(metal.drop_chance > stone.drop_chance);
+        assert!(metal.drop_chance <= 1.0);
+
+        // Case-insensitive ASCII symbol round-trip and distinct visual colors in valid [0, 1] range.
+        for kind in BrickKind::ALL {
+            let sym = kind.symbol();
+            assert_eq!(BrickKind::from_symbol(sym), Some(kind));
+            assert_eq!(BrickKind::from_symbol(sym.to_ascii_lowercase()), Some(kind));
+            let vis = kind.visual();
+            for rgba in [
+                vis.base_fill,
+                vis.damaged_fill,
+                vis.critical_fill,
+                vis.highlight,
+                vis.border,
+                vis.detail_accent,
+                vis.crack_color,
+            ] {
+                for ch in rgba.to_array() {
+                    assert!((0.0..=1.0).contains(&ch));
+                }
+            }
+        }
+        assert_eq!(BrickKind::from_symbol('.'), None);
+        assert_eq!(BrickKind::from_symbol(' '), None);
+        assert_eq!(BrickKind::from_symbol('X'), None);
+    }
+
+    #[test]
+    fn brick_damage_states_cracked_transitions_and_hit_outcomes_work_for_all_types() {
+        let bounds = Rect::new(200.0, 140.0, 80.0, 24.0);
+
+        // 1. Terracotta: Intact -> Destroyed in one hit, never enters Cracked state.
+        let mut terracotta = Brick::new(BrickKind::Terracotta, bounds);
+        assert_eq!(terracotta.damage_state(), BrickDamageState::Intact);
+        assert!(!terracotta.is_cracked());
+        assert!((terracotta.health_ratio() - 1.0).abs() < 1e-5);
+        assert_eq!(terracotta.fill_color(), BrickKind::Terracotta.visual().base_fill);
+
+        assert_eq!(terracotta.hit(), BrickHitOutcome::Destroyed { points: 100 });
+        assert_eq!(terracotta.damage_state(), BrickDamageState::Destroyed);
+        assert!(!terracotta.is_alive());
+        assert!(!terracotta.is_cracked());
+        assert_eq!(terracotta.damage_taken(), 1);
+        assert_eq!(terracotta.health_ratio(), 0.0);
+        assert_eq!(terracotta.hit(), BrickHitOutcome::Ignored);
+
+        // 2. ReinforcedStone: Intact (2 HP) -> Cracked (1 HP) -> Destroyed (0 HP).
+        let mut stone = Brick::new(BrickKind::ReinforcedStone, bounds);
+        assert_eq!(stone.damage_state(), BrickDamageState::Intact);
+        assert_eq!(stone.damage_state().crack_level(), 0);
+
+        let stone_hit1 = stone.hit();
+        assert_eq!(
+            stone_hit1,
+            BrickHitOutcome::Damaged {
+                remaining_hp: 1,
+                state: BrickDamageState::Cracked,
+                chip_points: 25,
+            }
+        );
+        assert!(stone_hit1.was_damaged());
+        assert!(!stone_hit1.is_destroyed());
+        assert_eq!(stone.damage_state(), BrickDamageState::Cracked);
+        assert!(stone.is_cracked());
+        assert_eq!(stone.damage_state().crack_level(), 1);
+        assert_eq!(stone.damage_taken(), 1);
+        assert!((stone.health_ratio() - 0.5).abs() < 1e-5);
+        assert_eq!(stone.fill_color(), BrickKind::ReinforcedStone.visual().damaged_fill);
+
+        let stone_hit2 = stone.hit();
+        assert_eq!(stone_hit2, BrickHitOutcome::Destroyed { points: 200 });
+        assert!(stone_hit2.is_destroyed());
+        assert_eq!(stone.damage_state(), BrickDamageState::Destroyed);
+        assert!(!stone.is_alive());
+
+        // 3. RivetedMetal: Intact (3 HP) -> Cracked (2 HP) -> HeavilyCracked (1 HP) -> Destroyed.
+        let mut metal = Brick::new(BrickKind::RivetedMetal, bounds);
+        assert_eq!(metal.damage_state(), BrickDamageState::Intact);
+
+        assert_eq!(
+            metal.hit(),
+            BrickHitOutcome::Damaged {
+                remaining_hp: 2,
+                state: BrickDamageState::Cracked,
+                chip_points: 50,
+            }
+        );
+        assert!(metal.is_cracked());
+        assert_eq!(metal.damage_state().crack_level(), 1);
+        assert_eq!(metal.fill_color(), BrickKind::RivetedMetal.visual().damaged_fill);
+
+        assert_eq!(
+            metal.hit(),
+            BrickHitOutcome::Damaged {
+                remaining_hp: 1,
+                state: BrickDamageState::HeavilyCracked,
+                chip_points: 50,
+            }
+        );
+        assert!(metal.is_cracked());
+        assert_eq!(metal.damage_state().crack_level(), 2);
+        assert_eq!(metal.damage_taken(), 2);
+        assert_eq!(metal.fill_color(), BrickKind::RivetedMetal.visual().critical_fill);
+
+        assert_eq!(metal.hit(), BrickHitOutcome::Destroyed { points: 500 });
+        assert_eq!(metal.damage_state(), BrickDamageState::Destroyed);
+
+        // 4. SteelGrate: Indestructible regardless of repeated or heavy hits.
+        let mut grate = Brick::new(BrickKind::SteelGrate, bounds);
+        assert_eq!(grate.damage_state(), BrickDamageState::Indestructible);
+        assert!(!grate.is_cracked());
+        assert_eq!(grate.damage_state().crack_level(), 0);
+        assert_eq!(grate.hit(), BrickHitOutcome::Deflected);
+        assert!(grate.take_damage(10).was_deflected());
+        assert!(grate.is_alive());
+        assert_eq!(grate.damage_taken(), 0);
+        assert!((grate.health_ratio() - 1.0).abs() < 1e-5);
+        assert_eq!(grate.fill_color(), BrickKind::SteelGrate.visual().base_fill);
+    }
+
+    #[test]
+    fn brick_custom_hp_and_multi_damage_handle_edge_cases_safely() {
+        let bounds = Rect::new(300.0, 160.0, 80.0, 24.0);
+
+        // Destructible custom HP clamps 0 -> 1; indestructible always forces 0.
+        let clamped_stone = Brick::with_hp(BrickKind::ReinforcedStone, bounds, 0);
+        assert_eq!(clamped_stone.max_hp, 1);
+        assert_eq!(clamped_stone.hp, 1);
+        assert_eq!(clamped_stone.damage_state(), BrickDamageState::Intact);
+
+        let custom_grate = Brick::with_hp(BrickKind::SteelGrate, bounds, 5);
+        assert_eq!(custom_grate.max_hp, 0);
+        assert_eq!(custom_grate.hp, 0);
+        assert_eq!(custom_grate.damage_state(), BrickDamageState::Indestructible);
+
+        // Zero damage is ignored; multi-damage saturates cleanly without underflow.
+        let mut heavy_metal = Brick::with_hp(BrickKind::RivetedMetal, bounds, 4);
+        assert_eq!(heavy_metal.take_damage(0), BrickHitOutcome::Ignored);
+        assert_eq!(heavy_metal.hp, 4);
+        assert_eq!(heavy_metal.damage_state(), BrickDamageState::Intact);
+
+        assert_eq!(
+            heavy_metal.take_damage(2),
+            BrickHitOutcome::Damaged {
+                remaining_hp: 2,
+                state: BrickDamageState::Cracked,
+                chip_points: 50,
+            }
+        );
+        assert_eq!(
+            heavy_metal.take_damage(5),
+            BrickHitOutcome::Destroyed { points: 500 }
+        );
+        assert_eq!(heavy_metal.hp, 0);
+        assert_eq!(heavy_metal.take_damage(1), BrickHitOutcome::Ignored);
+    }
+
+    #[test]
+    fn ball_impacts_transition_stone_and_metal_bricks_into_cracked_states() {
+        let pf = PlayfieldBounds::default_virtual();
+        let paddle = Rect::new(pf.left(), pf.bottom() - 20.0, 40.0, 10.0);
+        let config = BallPhysicsConfig::default();
+
+        // Reinforced stone transitions Intact -> Cracked on ball impact.
+        let mut stone_bricks = vec![Brick::new(
+            BrickKind::ReinforcedStone,
+            Rect::new(500.0, 220.0, 100.0, 24.0),
+        )];
+        let mut pos = Vec2::new(550.0, 270.0);
+        let mut vel = Vec2::new(0.0, -500.0);
+        let mut anti_stuck = BallAntiStuckState::default();
+
+        let ev = step_ball_with_bricks(
+            &mut pos,
+            &mut vel,
+            DEFAULT_BALL_RADIUS,
+            &mut anti_stuck,
+            0.06,
+            &pf,
+            &paddle,
+            &mut stone_bricks,
+            &config,
+        );
+        assert_eq!(ev.brick_hits.len(), 1);
+        assert!(!ev.brick_hits[0].destroyed);
+        assert_eq!(stone_bricks[0].damage_state(), BrickDamageState::Cracked);
+        assert!(stone_bricks[0].is_cracked());
+        assert!(vel.y > 0.0);
+
+        // Riveted metal transitions Intact -> Cracked -> HeavilyCracked across two impacts.
+        let mut metal_bricks = vec![Brick::new(
+            BrickKind::RivetedMetal,
+            Rect::new(500.0, 220.0, 100.0, 24.0),
+        )];
+        for expected_state in [BrickDamageState::Cracked, BrickDamageState::HeavilyCracked] {
+            let mut mpos = Vec2::new(550.0, 270.0);
+            let mut mvel = Vec2::new(0.0, -500.0);
+            let mut m_anti = BallAntiStuckState::default();
+            let mev = step_ball_with_bricks(
+                &mut mpos,
+                &mut mvel,
+                DEFAULT_BALL_RADIUS,
+                &mut m_anti,
+                0.06,
+                &pf,
+                &paddle,
+                &mut metal_bricks,
+                &config,
+            );
+            assert_eq!(mev.brick_hits.len(), 1);
+            assert!(!mev.brick_hits[0].destroyed);
+            assert_eq!(metal_bricks[0].damage_state(), expected_state);
+            assert!(metal_bricks[0].is_cracked());
+        }
     }
 }
