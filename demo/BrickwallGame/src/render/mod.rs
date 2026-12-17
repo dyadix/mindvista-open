@@ -3,6 +3,15 @@
 pub mod hud;
 pub mod playfield;
 
+pub use hud::{
+    ActiveModulesHudData, BoostBadgeLayout, ComboHudLayout, HUD_COMBO_BOX_HEIGHT,
+    HUD_COMBO_BOX_WIDTH, HUD_COMBO_CHAMFER_SIZE, HUD_INTEGRITY_ICON_GAP,
+    HUD_INTEGRITY_ICON_HEIGHT, HUD_INTEGRITY_ICON_WIDTH, HUD_MARGIN_X, HUD_MODULE_LOW_TIME_SECONDS,
+    HUD_MODULES_BAR_HEIGHT, HUD_PROGRESS_BAR_HEIGHT, HUD_PROGRESS_BAR_WIDTH, HUD_TOP_BAND_HEIGHT,
+    HUD_TOP_ROW_HEIGHT, HudLayout, HudModuleEntry, IntegrityHudLayout, IntegritySlotLayout,
+    ScoreHudData, SectorProgressHudLayout, collect_active_module_entries, compute_hud_layout,
+    render_hud,
+};
 pub use playfield::{
     BrickDamagePips, DEFAULT_GRID_CELL_HEIGHT, DEFAULT_GRID_CELL_WIDTH,
     DEFAULT_GRID_MAJOR_INTERVAL, GridLine, LaserVisualLayout, PaddleTurretVisual,

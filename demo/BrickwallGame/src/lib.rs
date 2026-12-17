@@ -61,8 +61,10 @@ mod tests {
         step_falling_powerups, step_lasers_with_bricks, try_spawn_powerup_from_brick,
     };
     use crate::render::{
-        DEFAULT_GRID_CELL_HEIGHT, DEFAULT_GRID_CELL_WIDTH, PickupIconKind, PlayfieldGridConfig,
-        brick_crack_segments, brick_damage_pips, compute_laser_visual_layout,
+        DEFAULT_GRID_CELL_HEIGHT, DEFAULT_GRID_CELL_WIDTH, HUD_COMBO_BOX_HEIGHT,
+        HUD_COMBO_BOX_WIDTH, HUD_INTEGRITY_ICON_WIDTH, HUD_PROGRESS_BAR_WIDTH, PickupIconKind,
+        PlayfieldGridConfig, brick_crack_segments, brick_damage_pips,
+        collect_active_module_entries, compute_hud_layout, compute_laser_visual_layout,
         compute_paddle_visual_layout, compute_playfield_grid, compute_serve_aim_dots,
         create_virtual_camera, pickup_icon_well,
     };
@@ -5069,5 +5071,187 @@ mod tests {
         assert!(laser_vis.core.right() <= laser_vis.body.right());
         assert!(laser_vis.nose_tip[0].y < laser_vis.body.top());
         assert!((laser_vis.nose_tip[0].x - laser_vis.body.center().x).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hud_layout_stays_within_virtual_canvas_and_clear_of_playfield_walls() {
+        let state = GameState::with_high_score(150_000);
+        let hud = compute_hud_layout(&state);
+
+        // Top HUD band sits strictly above the playfield top wall.
+        assert!(hud.top_band.top() >= 0.0);
+        assert!(hud.top_band.bottom() <= state.playfield.top_wall().top());
+        assert!(hud.header_divider_y > hud.top_band.top());
+        assert!(hud.header_divider_y < hud.top_band.bottom());
+
+        // Top-left score & high-score formatting match Screenshot.jpeg style.
+        assert_eq!(hud.score.score_label, "SCORE //");
+        assert_eq!(hud.score.score_value, "000,000");
+        assert_eq!(hud.score.high_score_label, "HIGH SCORE //");
+        assert_eq!(hud.score.high_score_value, "150,000");
+        assert!(!hud.score.is_new_high_score);
+
+        // Top-center sector header and centered progress bar track stay inside top band.
+        assert_eq!(hud.sector.header_text, "SECTOR 03-B // BRICK FABRICATION");
+        assert_eq!(hud.sector.percentage_text, "0%");
+        assert!((hud.sector.track_rect.width - HUD_PROGRESS_BAR_WIDTH).abs() < 1e-4);
+        assert!((hud.sector.track_rect.center().x - VIRTUAL_WIDTH * 0.5).abs() < 1e-4);
+        assert!(hud.sector.track_rect.top() >= hud.header_divider_y);
+        assert!(hud.sector.track_rect.bottom() <= hud.top_band.bottom());
+        assert_eq!(hud.sector.fill_rect.width, 0.0);
+        assert_eq!(hud.sector.marker_x, None);
+
+        // Top-right System Integrity shows 3 active triangular slots inside the top row.
+        assert_eq!(hud.integrity.label, "SYSTEM INTEGRITY //");
+        assert_eq!(hud.integrity.status, IntegrityStatus::Nominal);
+        assert_eq!(hud.integrity.slots.len(), 3);
+        assert!(hud.integrity.slots.iter().all(|s| s.active));
+        assert!(hud.integrity.icons_bounds.right() < VIRTUAL_WIDTH);
+        assert!(hud.integrity.icons_bounds.bottom() <= hud.header_divider_y);
+        for slot in &hud.integrity.slots {
+            assert!((slot.bounds.width - HUD_INTEGRITY_ICON_WIDTH).abs() < 1e-4);
+            for pt in slot.inner_triangle {
+                assert!(pt.x > slot.bounds.left() && pt.x < slot.bounds.right());
+                assert!(pt.y > slot.bounds.top() && pt.y < slot.bounds.bottom());
+            }
+        }
+
+        // Right-margin Combo box sits strictly in the right gutter outside the right wall.
+        assert!((hud.combo.box_rect.width - HUD_COMBO_BOX_WIDTH).abs() < 1e-4);
+        assert!((hud.combo.box_rect.height - HUD_COMBO_BOX_HEIGHT).abs() < 1e-4);
+        assert!(hud.combo.box_rect.left() > state.playfield.right_wall().right());
+        assert!(hud.combo.box_rect.right() < VIRTUAL_WIDTH);
+        assert!(hud.combo.box_rect.top() > hud.top_band.bottom());
+        assert_eq!(hud.combo.label, "COMBO");
+        assert_eq!(hud.combo.value_text, "x1");
+        assert!(!hud.combo.is_active);
+        assert!(hud.combo.boost_badge.is_none());
+
+        // Bottom-right Active Modules bar sits below the paddle and inside virtual height.
+        assert_eq!(hud.modules.full_text, "MODULES: NONE");
+        assert!(hud.modules.entries.is_empty());
+        assert!(hud.modules.bar_y > state.paddle.bounds.bottom());
+        assert!(hud.modules.bar_y + hud.modules.bar_height <= VIRTUAL_HEIGHT);
+        assert!(hud.modules.anchor_right_x < VIRTUAL_WIDTH);
+    }
+
+    #[test]
+    fn hud_sector_progress_tracks_partial_completion_marker_cycle_and_full_clear() {
+        let mut state = GameState::new();
+        state.campaign_cycle = 2;
+
+        // Destroy half of the destructible bricks and verify partial fill + leading-edge marker.
+        let destructible_indices: Vec<usize> = state
+            .bricks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.kind.is_destructible())
+            .map(|(i, _)| i)
+            .collect();
+        let half = destructible_indices.len() / 2;
+        for &idx in &destructible_indices[..half] {
+            state.bricks[idx].hp = 0;
+        }
+
+        let partial = compute_hud_layout(&state);
+        assert_eq!(
+            partial.sector.header_text,
+            "SECTOR 03-B // BRICK FABRICATION [CYCLE 2]"
+        );
+        assert!(partial.sector.ratio > 0.0 && partial.sector.ratio < 1.0);
+        assert!(partial.sector.fill_rect.width > 0.0);
+        assert!(partial.sector.fill_rect.width < partial.sector.track_rect.width);
+        let marker_x = partial
+            .sector
+            .marker_x
+            .expect("partial progress must place a vertical leading-edge marker");
+        assert!((marker_x - partial.sector.fill_rect.right()).abs() < 1e-4);
+        assert!(marker_x > partial.sector.track_rect.left());
+        assert!(marker_x < partial.sector.track_rect.right());
+
+        // Destroy all remaining destructible bricks -> 100%, full fill, no intermediate marker.
+        for &idx in &destructible_indices[half..] {
+            state.bricks[idx].hp = 0;
+        }
+        let cleared = compute_hud_layout(&state);
+        assert_eq!(cleared.sector.percentage_text, "100%");
+        assert!((cleared.sector.fill_rect.width - cleared.sector.track_rect.width).abs() < 1e-4);
+        assert_eq!(cleared.sector.marker_x, None);
+    }
+
+    #[test]
+    fn hud_integrity_combo_boost_and_active_modules_reflect_live_gameplay_state() {
+        let mut state = GameState::with_high_score(150_000);
+        state.start_game();
+
+        // Build a 6-hit combo streak (COMBO x6) and push score above 42,850 style formatting.
+        for _ in 0..6 {
+            state.score.record_brick_hit(BrickKind::RivetedMetal, true);
+        }
+        assert_eq!(state.score.combo_multiplier, 6);
+
+        // Activate OVERSIZED [BEAM] first, then LASER [EXT], then BonusScore -> verify canonical
+        // Screenshot.jpeg order (LASER [EXT] | OVERSIZED [BEAM] | BONUS [x2]) and BOOST badge.
+        state.apply_powerup(PowerUpKind::OversizedBeam);
+        state.apply_powerup(PowerUpKind::LaserExt);
+        state.apply_powerup(PowerUpKind::BonusScore);
+
+        // Drop System Integrity to 1 life (Critical status).
+        state.integrity = 1;
+
+        let hud = compute_hud_layout(&state);
+        assert_eq!(hud.integrity.status, IntegrityStatus::Critical);
+        assert_eq!(hud.integrity.slots.len(), 3);
+        assert!(hud.integrity.slots[0].active);
+        assert!(!hud.integrity.slots[1].active);
+        assert!(!hud.integrity.slots[2].active);
+
+        assert!(hud.combo.is_active);
+        assert_eq!(hud.combo.value_text, "x6");
+        for pt in hud.combo.top_left_chamfer.into_iter().chain(hud.combo.bottom_right_chamfer) {
+            assert!(pt.x >= hud.combo.box_rect.left() && pt.x <= hud.combo.box_rect.right());
+            assert!(pt.y >= hud.combo.box_rect.top() && pt.y <= hud.combo.box_rect.bottom());
+        }
+        let boost = hud
+            .combo
+            .boost_badge
+            .as_ref()
+            .expect("BonusScore should display a BOOST badge beneath the Combo box");
+        assert_eq!(boost.text, "BOOST x2");
+        assert!(boost.rect.top() > hud.combo.box_rect.bottom());
+        assert!((boost.rect.left() - hud.combo.box_rect.left()).abs() < 1e-4);
+        assert!(boost.remaining_ratio > 0.0 && boost.remaining_ratio <= 1.0);
+
+        let entries = collect_active_module_entries(&state);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].kind, PowerUpKind::LaserExt);
+        assert_eq!(entries[0].label, "LASER [EXT]");
+        assert_eq!(entries[1].kind, PowerUpKind::OversizedBeam);
+        assert_eq!(entries[1].label, "OVERSIZED [BEAM]");
+        assert_eq!(entries[2].kind, PowerUpKind::BonusScore);
+        assert_eq!(entries[2].label, "BONUS [x2]");
+        assert!(hud.modules.full_text.starts_with("MODULES: LASER [EXT] ("));
+        assert!(hud.modules.full_text.contains(" | OVERSIZED [BEAM] ("));
+        assert!(hud.modules.full_text.contains(" | BONUS [x2] ("));
+
+        // Verify low-time warning triggers when a module drops to <= 3 seconds.
+        if let Some(m) = state
+            .active_modules
+            .modules
+            .iter_mut()
+            .find(|m| m.kind == PowerUpKind::LaserExt)
+        {
+            m.remaining_seconds = 2.2;
+        }
+        let low_hud = compute_hud_layout(&state);
+        assert!(low_hud.modules.entries[0].low_time_warning);
+        assert_eq!(low_hud.modules.entries[0].timer_text, "3s");
+        assert!(!low_hud.modules.entries[1].low_time_warning);
+
+        // Depleted integrity (0 lives) keeps all slots inactive and switches status to Depleted.
+        state.integrity = 0;
+        let depleted = compute_hud_layout(&state);
+        assert_eq!(depleted.integrity.status, IntegrityStatus::Depleted);
+        assert!(depleted.integrity.slots.iter().all(|s| !s.active));
     }
 }
