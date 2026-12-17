@@ -1,27 +1,23 @@
 //! Macroquad 2D primitive rendering for the playfield, entities, and HUD.
 
 pub mod hud;
+pub mod playfield;
+
+pub use playfield::{
+    BrickDamagePips, DEFAULT_GRID_CELL_HEIGHT, DEFAULT_GRID_CELL_WIDTH,
+    DEFAULT_GRID_MAJOR_INTERVAL, GridLine, LaserVisualLayout, PaddleTurretVisual,
+    PaddleVisualLayout, PickupIconKind, PlayfieldGridConfig, PlayfieldGridLines,
+    brick_crack_segments, brick_damage_pips, compute_laser_visual_layout,
+    compute_paddle_visual_layout, compute_playfield_grid, compute_serve_aim_dots,
+    pickup_icon_well, render_playfield_scene,
+};
 
 use macroquad::prelude::*;
 
 use crate::game::{GamePhase, GameState, ResumePhase, VirtualViewport, format_score};
-use crate::levels::{Brick, BrickSurfaceDetail, Rgba};
-use crate::powerups::{FallingPowerUp, PowerUpKind};
 
 const LETTERBOX_COLOR: Color = Color::new(0.02, 0.02, 0.03, 1.0);
 const BG_COLOR: Color = Color::new(0.08, 0.09, 0.11, 1.0);
-const PLAYFIELD_BG: Color = Color::new(0.13, 0.15, 0.17, 1.0);
-const PLAYFIELD_WALL_FILL: Color = Color::new(0.28, 0.31, 0.36, 1.0);
-const PLAYFIELD_BORDER: Color = Color::new(0.46, 0.50, 0.56, 1.0);
-const MISS_ZONE_BG: Color = Color::new(0.07, 0.06, 0.07, 1.0);
-const MISS_ZONE_LINE: Color = Color::new(0.75, 0.32, 0.20, 0.70);
-const PADDLE_COLOR: Color = Color::new(0.82, 0.85, 0.90, 1.0);
-const PADDLE_CORE_ACCENT: Color = Color::new(0.98, 0.68, 0.25, 1.0);
-const PADDLE_OVERSIZED_BEAM: Color = Color::new(0.32, 0.78, 0.94, 1.0);
-const PADDLE_LASER_TURRET: Color = Color::new(0.92, 0.34, 0.22, 1.0);
-const BALL_COLOR: Color = Color::new(0.95, 0.95, 0.97, 1.0);
-const LASER_COLOR: Color = Color::new(1.0, 0.45, 0.25, 1.0);
-const LASER_CORE_COLOR: Color = Color::new(1.0, 0.92, 0.72, 1.0);
 
 /// Builds a Macroquad `Camera2D` projecting the canonical 16:9 virtual canvas
 /// (`0..virtual_width`, `0..virtual_height`, top-left origin) centered inside the window.
@@ -62,69 +58,7 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
     draw_rectangle(0.0, 0.0, viewport.virtual_width, viewport.virtual_height, BG_COLOR);
 
     let area = state.playfield.area;
-    draw_rectangle(area.x, area.y, area.width, area.height, PLAYFIELD_BG);
-
-    // Open bottom miss zone below the playfield floor line.
-    let miss_zone = state.playfield.miss_zone();
-    if miss_zone.width > 0.0 && miss_zone.height > 0.0 {
-        draw_rectangle(
-            miss_zone.x,
-            miss_zone.y,
-            miss_zone.width,
-            miss_zone.height,
-            MISS_ZONE_BG,
-        );
-    }
-    draw_line(
-        area.left(),
-        state.playfield.miss_line_y(),
-        area.right(),
-        state.playfield.miss_line_y(),
-        2.0,
-        MISS_ZONE_LINE,
-    );
-
-    // Solid bounded walls on left, right, and top sides.
-    for (_, wall) in state.playfield.solid_walls() {
-        draw_rectangle(wall.x, wall.y, wall.width, wall.height, PLAYFIELD_WALL_FILL);
-    }
-    // Crisp inner wall edge lines (left, top, right — bottom intentionally open).
-    draw_line(area.left(), area.top(), area.left(), area.bottom(), 2.0, PLAYFIELD_BORDER);
-    draw_line(area.right(), area.top(), area.right(), area.bottom(), 2.0, PLAYFIELD_BORDER);
-    draw_line(area.left(), area.top(), area.right(), area.top(), 2.0, PLAYFIELD_BORDER);
-
-    for brick in state.bricks.iter().filter(|b| b.is_alive()) {
-        draw_brick(brick);
-    }
-
-    for pickup in &state.falling_powerups {
-        draw_falling_powerup(pickup);
-    }
-
-    for laser in &state.lasers {
-        draw_rectangle(
-            laser.bounds.x,
-            laser.bounds.y,
-            laser.bounds.width,
-            laser.bounds.height,
-            LASER_COLOR,
-        );
-        let core_w = (laser.bounds.width * 0.45).max(1.5);
-        let core_h = (laser.bounds.height - 4.0).max(2.0);
-        draw_rectangle(
-            laser.bounds.center().x - core_w * 0.5,
-            laser.bounds.y + 2.0,
-            core_w,
-            core_h,
-            LASER_CORE_COLOR,
-        );
-    }
-
-    draw_paddle(state);
-
-    for ball in &state.balls {
-        draw_circle(ball.position.x, ball.position.y, ball.radius, BALL_COLOR);
-    }
+    playfield::render_playfield_scene(state);
 
     hud::render_hud(state);
 
@@ -154,221 +88,6 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
         if bar.width > 0.0 && bar.height > 0.0 {
             draw_rectangle(bar.x, bar.y, bar.width, bar.height, LETTERBOX_COLOR);
         }
-    }
-}
-
-fn to_mq_color(rgba: Rgba) -> Color {
-    Color::new(rgba.r, rgba.g, rgba.b, rgba.a)
-}
-
-/// Renders the paddle with visual cues for active modules (`OVERSIZED [BEAM]` wing accents and
-/// `LASER [EXT]` turret emitters aligned with actual bolt spawn positions).
-fn draw_paddle(state: &GameState) {
-    let pb = state.paddle.bounds;
-    draw_rectangle(pb.x, pb.y, pb.width, pb.height, PADDLE_COLOR);
-
-    if state.active_modules.is_active(PowerUpKind::OversizedBeam) {
-        let wing_w = ((pb.width - state.paddle.base_width) * 0.5)
-            .max(12.0)
-            .min(pb.width * 0.32);
-        draw_rectangle(pb.x, pb.y, wing_w, pb.height, PADDLE_OVERSIZED_BEAM);
-        draw_rectangle(pb.right() - wing_w, pb.y, wing_w, pb.height, PADDLE_OVERSIZED_BEAM);
-    }
-
-    let accent_w = (pb.width * 0.36).clamp(16.0, pb.width);
-    let accent_h = 4.0;
-    draw_rectangle(
-        pb.center().x - accent_w * 0.5,
-        pb.center().y - accent_h * 0.5,
-        accent_w,
-        accent_h,
-        PADDLE_CORE_ACCENT,
-    );
-
-    for emitter_x in state.laser_emitter_xs() {
-        let turret_w = 8.0;
-        let turret_h = 7.0;
-        draw_rectangle(
-            emitter_x - turret_w * 0.5,
-            pb.top() - turret_h,
-            turret_w,
-            turret_h,
-            PADDLE_LASER_TURRET,
-        );
-        draw_rectangle(
-            emitter_x - 1.5,
-            pb.top() - turret_h - 3.0,
-            3.0,
-            3.0,
-            LASER_CORE_COLOR,
-        );
-    }
-}
-
-/// Renders a single falling power-up pickup using color-coded 2D primitives and a short badge.
-fn draw_falling_powerup(pickup: &FallingPowerUp) {
-    let b = pickup.bounds();
-    if b.width <= 0.0 || b.height <= 0.0 {
-        return;
-    }
-
-    let visual = pickup.kind.visual();
-    let fill = to_mq_color(visual.fill);
-    let highlight = to_mq_color(visual.highlight);
-    let border = to_mq_color(visual.border);
-    let badge_text = to_mq_color(visual.badge_text);
-
-    draw_rectangle(b.x, b.y, b.width, b.height, fill);
-    draw_line(
-        b.x + 2.0,
-        b.y + 2.0,
-        b.right() - 2.0,
-        b.y + 2.0,
-        2.0,
-        highlight,
-    );
-    draw_rectangle_lines(b.x, b.y, b.width, b.height, 1.8, border);
-
-    let font_size = (b.height * 0.64).clamp(12.0, 22.0);
-    let dims = measure_text(visual.short_code, None, font_size as u16, 1.0);
-    draw_text(
-        visual.short_code,
-        b.center().x - dims.width * 0.5,
-        b.center().y + dims.offset_y * 0.5,
-        font_size,
-        badge_text,
-    );
-}
-
-/// Renders a single alive brick using simplified Macroquad 2D primitives with
-/// type-specific industrial cues (rivets, steel grate bars) and crack overlays.
-fn draw_brick(brick: &Brick) {
-    let b = brick.bounds;
-    if b.width <= 0.0 || b.height <= 0.0 {
-        return;
-    }
-
-    let visual = brick.kind.visual();
-    let damage_state = brick.damage_state();
-    let fill = to_mq_color(brick.fill_color());
-    let highlight = to_mq_color(visual.highlight);
-    let border = to_mq_color(visual.border);
-    let accent = to_mq_color(visual.detail_accent);
-    let crack = to_mq_color(visual.crack_color);
-
-    draw_rectangle(b.x, b.y, b.width, b.height, fill);
-
-    // Subtle top and left bevel highlight for readable masonry depth.
-    draw_line(b.x + 1.5, b.y + 1.5, b.right() - 1.5, b.y + 1.5, 1.5, highlight);
-    draw_line(b.x + 1.5, b.y + 1.5, b.x + 1.5, b.bottom() - 1.5, 1.5, highlight);
-
-    match visual.surface {
-        BrickSurfaceDetail::PlainMasonry => {
-            draw_line(
-                b.x + 2.0,
-                b.bottom() - 2.0,
-                b.right() - 2.0,
-                b.bottom() - 2.0,
-                1.5,
-                accent,
-            );
-        }
-        BrickSurfaceDetail::StoneBlock => {
-            let inset = (b.height * 0.14).clamp(2.0, 4.0);
-            if b.width > inset * 2.0 + 2.0 && b.height > inset * 2.0 + 2.0 {
-                draw_rectangle_lines(
-                    b.x + inset,
-                    b.y + inset,
-                    b.width - inset * 2.0,
-                    b.height - inset * 2.0,
-                    1.0,
-                    accent,
-                );
-            }
-        }
-        BrickSurfaceDetail::RivetedPlate => {
-            let inset = (b.height * 0.14).clamp(2.0, 4.0);
-            if b.width > inset * 2.0 + 2.0 && b.height > inset * 2.0 + 2.0 {
-                draw_rectangle_lines(
-                    b.x + inset,
-                    b.y + inset,
-                    b.width - inset * 2.0,
-                    b.height - inset * 2.0,
-                    1.0,
-                    border,
-                );
-            }
-            draw_corner_rivets(b, accent);
-        }
-        BrickSurfaceDetail::SteelGrate => {
-            let pad_x = (b.width * 0.11).clamp(4.0, 10.0);
-            let pad_y = (b.height * 0.18).clamp(3.0, 6.0);
-            let inner_w = b.width - pad_x * 2.0;
-            let inner_h = b.height - pad_y * 2.0;
-            if inner_w > 6.0 && inner_h > 4.0 {
-                let inner_x = b.x + pad_x;
-                let inner_y = b.y + pad_y;
-                draw_rectangle(inner_x, inner_y, inner_w, inner_h, border);
-
-                let bar_count = ((inner_w / 7.5).floor() as usize).clamp(3, 9);
-                let step = inner_w / (bar_count + 1) as f32;
-                for i in 1..=bar_count {
-                    let bar_x = inner_x + step * i as f32;
-                    draw_line(bar_x, inner_y + 1.0, bar_x, inner_y + inner_h - 1.0, 2.0, accent);
-                }
-                draw_rectangle_lines(inner_x, inner_y, inner_w, inner_h, 1.0, highlight);
-            }
-            draw_corner_rivets(b, accent);
-        }
-    }
-
-    // Draw fracture overlays for cracked and heavily cracked multi-HP bricks.
-    let crack_level = damage_state.crack_level();
-    if crack_level >= 1 {
-        draw_brick_cracks(b, crack_level, crack);
-    }
-
-    draw_rectangle_lines(b.x, b.y, b.width, b.height, 1.5, border);
-}
-
-fn draw_corner_rivets(b: crate::physics::Rect, color: Color) {
-    let inset_x = (b.width * 0.08).clamp(3.0, 6.0);
-    let inset_y = (b.height * 0.22).clamp(3.0, 6.0);
-    let radius = (b.height * 0.08).clamp(1.2, 2.2);
-    let corners = [
-        (b.x + inset_x, b.y + inset_y),
-        (b.right() - inset_x, b.y + inset_y),
-        (b.x + inset_x, b.bottom() - inset_y),
-        (b.right() - inset_x, b.bottom() - inset_y),
-    ];
-    for (cx, cy) in corners {
-        draw_circle(cx, cy, radius, color);
-    }
-}
-
-fn draw_brick_cracks(b: crate::physics::Rect, crack_level: u8, color: Color) {
-    // Primary jagged fracture across the right-center face (matching cracked stone in Screenshot.jpeg).
-    let p0 = (b.x + b.width * 0.62, b.y + 1.0);
-    let p1 = (b.x + b.width * 0.54, b.y + b.height * 0.42);
-    let p2 = (b.x + b.width * 0.64, b.y + b.height * 0.68);
-    let p3 = (b.x + b.width * 0.56, b.bottom() - 1.0);
-    let branch = (b.x + b.width * 0.78, b.y + b.height * 0.52);
-
-    draw_line(p0.0, p0.1, p1.0, p1.1, 1.8, color);
-    draw_line(p1.0, p1.1, p2.0, p2.1, 1.8, color);
-    draw_line(p2.0, p2.1, p3.0, p3.1, 1.8, color);
-    draw_line(p1.0, p1.1, branch.0, branch.1, 1.4, color);
-
-    // Secondary fracture network when a high-HP brick reaches critical (HeavilyCracked) state.
-    if crack_level >= 2 {
-        let q0 = (b.x + b.width * 0.24, b.y + 1.0);
-        let q1 = (b.x + b.width * 0.34, b.y + b.height * 0.48);
-        let q2 = (b.x + b.width * 0.22, b.bottom() - 1.0);
-        let cross = (b.x + b.width * 0.54, b.y + b.height * 0.42);
-
-        draw_line(q0.0, q0.1, q1.0, q1.1, 1.8, color);
-        draw_line(q1.0, q1.1, q2.0, q2.1, 1.8, color);
-        draw_line(q1.0, q1.1, cross.0, cross.1, 1.5, color);
     }
 }
 

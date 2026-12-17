@@ -60,7 +60,12 @@ mod tests {
         spawn_laser_volley, spawn_multiball_clones, spawn_powerup_at, step_falling_powerup,
         step_falling_powerups, step_lasers_with_bricks, try_spawn_powerup_from_brick,
     };
-    use crate::render::create_virtual_camera;
+    use crate::render::{
+        DEFAULT_GRID_CELL_HEIGHT, DEFAULT_GRID_CELL_WIDTH, PickupIconKind, PlayfieldGridConfig,
+        brick_crack_segments, brick_damage_pips, compute_laser_visual_layout,
+        compute_paddle_visual_layout, compute_playfield_grid, compute_serve_aim_dots,
+        create_virtual_camera, pickup_icon_well,
+    };
 
     #[test]
     fn initial_game_state_is_consistent() {
@@ -4855,5 +4860,214 @@ mod tests {
         assert!(state.last_laser_events.is_empty());
         assert!(state.last_module_outcomes.is_empty());
         assert_eq!(state.score.high_score, best);
+    }
+
+    #[test]
+    fn playfield_grid_is_symmetric_strictly_interior_and_aligns_with_running_bond_bricks() {
+        let pf = PlayfieldBounds::default_virtual();
+        let area = pf.area;
+        let cfg = PlayfieldGridConfig::default();
+        assert!((cfg.cell_width - DEFAULT_GRID_CELL_WIDTH).abs() < 1e-5);
+        assert!((cfg.cell_height - DEFAULT_GRID_CELL_HEIGHT).abs() < 1e-5);
+
+        let grid = compute_playfield_grid(area, cfg);
+        assert!(!grid.vertical.is_empty());
+        assert!(!grid.horizontal.is_empty());
+
+        // All vertical lines strictly inside playfield, sorted ascending, symmetric around center X.
+        let center_x = area.center().x;
+        for pair in grid.vertical.windows(2) {
+            assert!(pair[0].coord < pair[1].coord);
+        }
+        for line in &grid.vertical {
+            assert!(line.coord > area.left() && line.coord < area.right());
+        }
+        let n = grid.vertical.len();
+        for i in 0..n {
+            let left_dist = (center_x - grid.vertical[i].coord).abs();
+            let right_dist = (grid.vertical[n - 1 - i].coord - center_x).abs();
+            assert!((left_dist - right_dist).abs() < 1e-4);
+            assert_eq!(grid.vertical[i].is_major, grid.vertical[n - 1 - i].is_major);
+        }
+
+        // Every even-row brick center in the default running-bond wall aligns with a vertical grid line.
+        let state = GameState::new();
+        for brick in state.bricks.iter().take(11) {
+            let bx = brick.bounds.center().x;
+            assert!(
+                grid.vertical.iter().any(|l| (l.coord - bx).abs() < 1e-3),
+                "brick center {bx} should align with a playfield grid column"
+            );
+        }
+
+        // All horizontal lines strictly inside playfield and ascending.
+        for pair in grid.horizontal.windows(2) {
+            assert!(pair[0].coord < pair[1].coord);
+        }
+        for line in &grid.horizontal {
+            assert!(line.coord > area.top() && line.coord < area.bottom());
+        }
+
+        // Degenerate or non-finite inputs safely produce empty grids.
+        assert!(
+            compute_playfield_grid(Rect::new(0.0, 0.0, 0.0, 100.0), cfg)
+                .vertical
+                .is_empty()
+        );
+        assert!(
+            compute_playfield_grid(
+                area,
+                PlayfieldGridConfig {
+                    cell_width: -10.0,
+                    cell_height: f32::NAN,
+                    major_interval: 4,
+                },
+            )
+            .horizontal
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn brick_crack_segments_and_damage_pips_stay_bounded_on_full_and_half_bricks() {
+        let full_rect = Rect::new(180.0, 108.0, 80.0, 34.0);
+        let half_rect = Rect::new(180.0, 146.0, 38.0, 34.0);
+
+        for rect in [full_rect, half_rect] {
+            assert!(brick_crack_segments(rect, 0).is_empty());
+
+            let cracked = brick_crack_segments(rect, 1);
+            assert_eq!(cracked.len(), 4);
+            let heavy = brick_crack_segments(rect, 2);
+            assert_eq!(heavy.len(), 7);
+
+            for (a, b) in heavy {
+                for pt in [a, b] {
+                    assert!(pt.x >= rect.left() && pt.x <= rect.right());
+                    assert!(pt.y >= rect.top() && pt.y <= rect.bottom());
+                }
+            }
+
+            // Intact, 1-HP, and indestructible bricks do not display damage pips.
+            let intact_stone = Brick::new(BrickKind::ReinforcedStone, rect);
+            assert!(brick_damage_pips(&intact_stone).is_none());
+            let terracotta = Brick::new(BrickKind::Terracotta, rect);
+            assert!(brick_damage_pips(&terracotta).is_none());
+            let grate = Brick::new(BrickKind::SteelGrate, rect);
+            assert!(brick_damage_pips(&grate).is_none());
+
+            // Damaged RivetedMetal displays 3 pips with accurate remaining count inside bounds.
+            let mut metal = Brick::new(BrickKind::RivetedMetal, rect);
+            metal.hit();
+            let pips_2 = brick_damage_pips(&metal).expect("cracked metal should show damage pips");
+            assert_eq!(pips_2.total, 3);
+            assert_eq!(pips_2.remaining, 2);
+            assert_eq!(pips_2.rects.len(), 3);
+            for r in &pips_2.rects {
+                assert!(r.left() >= rect.left() && r.right() <= rect.right());
+                assert!(r.top() >= rect.top() && r.bottom() <= rect.bottom());
+            }
+
+            metal.hit();
+            let pips_1 =
+                brick_damage_pips(&metal).expect("heavily cracked metal should show 1 remaining pip");
+            assert_eq!(pips_1.remaining, 1);
+
+            metal.hit();
+            assert!(brick_damage_pips(&metal).is_none());
+        }
+    }
+
+    #[test]
+    fn paddle_visual_layout_contains_details_and_aligns_turrets_with_emitters() {
+        let mut state = GameState::new();
+        let base_layout = compute_paddle_visual_layout(&state);
+        assert!(base_layout.oversized_wings.is_none());
+        assert!(base_layout.turrets.is_empty());
+        assert!(base_layout.left_coil_bay.is_some());
+        assert!(base_layout.right_coil_bay.is_some());
+        assert!(base_layout.left_cap.left() >= base_layout.body.left());
+        assert!(base_layout.right_cap.right() <= base_layout.body.right());
+        assert!(base_layout.center_core.left() >= base_layout.body.left());
+        assert!(base_layout.center_core.right() <= base_layout.body.right());
+
+        // Activate OVERSIZED [BEAM] and LASER [EXT] together and verify wing containment & turret alignment.
+        state.start_game();
+        state.apply_powerup(PowerUpKind::OversizedBeam);
+        state.apply_powerup(PowerUpKind::LaserExt);
+        state.laser_cooldown = 0.2;
+
+        let mod_layout = compute_paddle_visual_layout(&state);
+        let (lw, rw) = mod_layout
+            .oversized_wings
+            .expect("OVERSIZED [BEAM] should render wing extensions");
+        assert!(lw.left() >= mod_layout.body.left() && lw.right() <= mod_layout.body.right());
+        assert!(rw.left() >= mod_layout.body.left() && rw.right() <= mod_layout.body.right());
+        assert!((lw.width - rw.width).abs() < 1e-4);
+        assert!(!mod_layout.laser_ready);
+
+        let emitters = state.laser_emitter_xs();
+        assert_eq!(mod_layout.turrets.len(), emitters.len());
+        for (turret, emitter_x) in mod_layout.turrets.iter().zip(emitters.iter()) {
+            assert!((turret.emitter_x - *emitter_x).abs() < 1e-4);
+            assert!((turret.barrel.center().x - *emitter_x).abs() < 1e-4);
+            assert!((turret.tip.center().x - *emitter_x).abs() < 1e-4);
+            assert!(turret.barrel.bottom() <= mod_layout.body.top() + 1.5);
+            assert!(turret.tip.top() < turret.barrel.top());
+        }
+    }
+
+    #[test]
+    fn pickup_icons_map_uniquely_for_all_powerups_and_wells_stay_inside_bounds() {
+        let mut seen = Vec::new();
+        for kind in PowerUpKind::ALL {
+            let icon = PickupIconKind::for_powerup(kind);
+            assert!(
+                !seen.contains(&icon),
+                "each standard arcade power-up must have a unique 2D primitive icon"
+            );
+            seen.push(icon);
+
+            let pickup = FallingPowerUp::new(
+                kind,
+                Vec2::new(500.0, 300.0),
+                Vec2::new(0.0, DEFAULT_POWERUP_FALL_SPEED),
+                Vec2::new(DEFAULT_POWERUP_WIDTH, DEFAULT_POWERUP_HEIGHT),
+            );
+            let b = pickup.bounds();
+            let well = pickup_icon_well(b);
+            assert!(well.width > 0.0 && well.height > 0.0);
+            assert!(well.left() > b.left() && well.right() < b.right());
+            assert!(well.top() > b.top() && well.bottom() < b.bottom());
+        }
+        assert_eq!(seen.len(), 5);
+    }
+
+    #[test]
+    fn serve_aim_dots_and_laser_visual_layout_track_physics_direction() {
+        let state = GameState::new();
+        let ball = state.balls[0];
+        assert!(ball.attached_to_paddle);
+
+        let dots = compute_serve_aim_dots(&ball, &state.paddle, &state.ball_physics, 4);
+        assert_eq!(dots.len(), 4);
+        for pair in dots.windows(2) {
+            assert!(pair[1].y < pair[0].y, "serve aim dots must ascend upward from ball");
+        }
+
+        let free_ball = Ball::free(Vec2::new(500.0, 400.0), Vec2::new(100.0, -300.0));
+        assert!(compute_serve_aim_dots(&free_ball, &state.paddle, &state.ball_physics, 4).is_empty());
+
+        let bolt = LaserBolt {
+            bounds: Rect::new(400.0, 300.0, 5.0, 18.0),
+            velocity_y: -760.0,
+        };
+        let laser_vis = compute_laser_visual_layout(&bolt);
+        assert!(laser_vis.halo.width > laser_vis.body.width);
+        assert!(laser_vis.halo.height > laser_vis.body.height);
+        assert!(laser_vis.core.left() >= laser_vis.body.left());
+        assert!(laser_vis.core.right() <= laser_vis.body.right());
+        assert!(laser_vis.nose_tip[0].y < laser_vis.body.top());
+        assert!((laser_vis.nose_tip[0].x - laser_vis.body.center().x).abs() < 1e-4);
     }
 }
