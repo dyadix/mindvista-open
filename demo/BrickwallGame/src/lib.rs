@@ -16,10 +16,10 @@ mod tests {
 
     use crate::game::{
         FIXED_TIMESTEP_DT, FixedTimestep, GamePhase, GameState, INITIAL_INTEGRITY, InputLatch,
-        InputState, VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, VirtualViewport,
+        InputState, Paddle, VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, VirtualViewport,
     };
     use crate::levels::{Brick, BrickKind, SectorProgress};
-    use crate::physics::{Rect, Vec2};
+    use crate::physics::{PlayfieldBounds, PlayfieldWall, Rect, Vec2};
     use crate::powerups::PowerUpKind;
     use crate::render::create_virtual_camera;
 
@@ -282,5 +282,263 @@ mod tests {
         assert_eq!(step3.pointer_x, Some(740.0));
         let step4 = latch.take_step_input();
         assert_eq!(step4.pointer_x, None);
+    }
+
+    #[test]
+    fn playfield_walls_and_miss_zone_geometry_align_within_virtual_canvas() {
+        let pf = PlayfieldBounds::default_virtual();
+        let left = pf.left_wall();
+        let right = pf.right_wall();
+        let top = pf.top_wall();
+        let miss = pf.miss_zone();
+
+        // Walls sit flush outside the playable interior on left, right, and top.
+        assert!((left.right() - pf.left()).abs() < 1e-5);
+        assert!((right.left() - pf.right()).abs() < 1e-5);
+        assert!((top.bottom() - pf.top()).abs() < 1e-5);
+        assert!(left.left() >= 0.0);
+        assert!(right.right() <= VIRTUAL_WIDTH);
+        assert!(top.top() >= 0.0);
+
+        // Bottom is open into the miss zone extending cleanly to the bottom of the canvas.
+        assert!((miss.top() - pf.miss_line_y()).abs() < 1e-5);
+        assert!((miss.left() - pf.left()).abs() < 1e-5);
+        assert!((miss.right() - pf.right()).abs() < 1e-5);
+        assert!(miss.bottom() <= VIRTUAL_HEIGHT + 1e-5);
+
+        let solid = pf.solid_walls();
+        assert_eq!(solid.len(), 3);
+        assert_eq!(solid[0].0, PlayfieldWall::Left);
+        assert_eq!(solid[1].0, PlayfieldWall::Right);
+        assert_eq!(solid[2].0, PlayfieldWall::Top);
+        assert_eq!(PlayfieldWall::Left.inward_normal(), Vec2::new(1.0, 0.0));
+        assert_eq!(PlayfieldWall::Right.inward_normal(), Vec2::new(-1.0, 0.0));
+        assert_eq!(PlayfieldWall::Top.inward_normal(), Vec2::new(0.0, 1.0));
+    }
+
+    #[test]
+    fn playfield_circle_bounds_detects_solid_walls_corners_and_open_bottom_miss_zone() {
+        let pf = PlayfieldBounds::default_virtual();
+        let r = 11.0;
+
+        // Clean interior circle: no wall hits, not in miss zone.
+        let center_check = pf.check_circle_bounds(pf.area.center(), r);
+        assert!(!center_check.hit_any_wall());
+        assert!(!center_check.entered_miss_zone);
+        assert_eq!(center_check.clamped_position, pf.area.center());
+
+        // Left wall penetration.
+        let left_check = pf.check_circle_bounds(Vec2::new(pf.left() + 5.0, 300.0), r);
+        let left_hit = left_check.hit_left.expect("expected left wall hit");
+        assert_eq!(left_hit.normal, Vec2::new(1.0, 0.0));
+        assert!((left_hit.penetration - 6.0).abs() < 1e-5);
+        assert!((left_check.clamped_position.x - (pf.left() + r)).abs() < 1e-5);
+        assert!(!left_check.entered_miss_zone);
+
+        // Right + top corner penetration resolves both axes simultaneously.
+        let corner_check =
+            pf.check_circle_bounds(Vec2::new(pf.right() - 2.0, pf.top() + 3.0), r);
+        let right_hit = corner_check.hit_right.expect("expected right wall hit");
+        let top_hit = corner_check.hit_top.expect("expected top wall hit");
+        assert_eq!(right_hit.normal, Vec2::new(-1.0, 0.0));
+        assert!((right_hit.penetration - 9.0).abs() < 1e-5);
+        assert_eq!(top_hit.normal, Vec2::new(0.0, 1.0));
+        assert!((top_hit.penetration - 8.0).abs() < 1e-5);
+        assert!((corner_check.clamped_position.x - (pf.right() - r)).abs() < 1e-5);
+        assert!((corner_check.clamped_position.y - (pf.top() + r)).abs() < 1e-5);
+
+        // Partially crossing the bottom line is not clamped upward and not yet fully missed.
+        let partial_bottom = pf.check_circle_bounds(Vec2::new(640.0, pf.miss_line_y() + 5.0), r);
+        assert!(!partial_bottom.hit_any_wall());
+        assert!(!partial_bottom.entered_miss_zone);
+        assert!((partial_bottom.clamped_position.y - (pf.miss_line_y() + 5.0)).abs() < 1e-5);
+
+        // Fully below the bottom miss line triggers miss zone without upward bounce.
+        let missed = pf.check_circle_bounds(Vec2::new(640.0, pf.miss_line_y() + r + 0.5), r);
+        assert!(!missed.hit_any_wall());
+        assert!(missed.entered_miss_zone);
+        assert!((missed.clamped_position.y - (pf.miss_line_y() + r + 0.5)).abs() < 1e-5);
+
+        // Rect miss-zone check (e.g. falling pickups).
+        assert!(!pf.is_rect_in_miss_zone(&Rect::new(600.0, pf.miss_line_y() - 4.0, 20.0, 20.0)));
+        assert!(pf.is_rect_in_miss_zone(&Rect::new(600.0, pf.miss_line_y() + 1.0, 20.0, 20.0)));
+    }
+
+    #[test]
+    fn playfield_horizontal_clamp_handles_wide_entities_and_nan_safely() {
+        let pf = PlayfieldBounds::new(Rect::new(100.0, 50.0, 200.0, 300.0));
+        assert!((pf.clamp_horizontal_x(50.0, 40.0) - 100.0).abs() < 1e-5);
+        assert!((pf.clamp_horizontal_x(290.0, 40.0) - 260.0).abs() < 1e-5);
+
+        // Entity wider than playfield centers cleanly without panicking.
+        let wide_x = pf.clamp_horizontal_x(0.0, 250.0);
+        assert!((wide_x - (pf.area.center().x - 125.0)).abs() < 1e-5);
+
+        // Non-finite inputs fall back to centered placement.
+        let nan_x = pf.clamp_horizontal_x(f32::NAN, 40.0);
+        assert!((nan_x - (pf.area.center().x - 20.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn paddle_keyboard_movement_respects_speed_cancellation_and_wall_bounds() {
+        let pf = PlayfieldBounds::default_virtual();
+        let mut paddle = Paddle::centered_in(&pf);
+        let start_x = paddle.bounds.x;
+
+        // Move right for 0.25s.
+        paddle.update(
+            0.25,
+            &InputState {
+                move_right: true,
+                ..InputState::default()
+            },
+            &pf,
+        );
+        assert!((paddle.bounds.x - (start_x + paddle.speed * 0.25)).abs() < 1e-4);
+        assert!((paddle.velocity_x - paddle.speed).abs() < 1e-3);
+
+        // Holding both left and right cancels movement cleanly.
+        let before_cancel = paddle.bounds.x;
+        paddle.update(
+            0.25,
+            &InputState {
+                move_left: true,
+                move_right: true,
+                pointer_x: Some(pf.left()),
+                ..InputState::default()
+            },
+            &pf,
+        );
+        assert!((paddle.bounds.x - before_cancel).abs() < 1e-5);
+        assert_eq!(paddle.velocity_x, 0.0);
+
+        // Driving far right clamps flush to the right wall and zeroes velocity once pinned.
+        paddle.update(
+            5.0,
+            &InputState {
+                move_right: true,
+                ..InputState::default()
+            },
+            &pf,
+        );
+        assert!((paddle.bounds.right() - pf.right()).abs() < 1e-5);
+        paddle.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                move_right: true,
+                ..InputState::default()
+            },
+            &pf,
+        );
+        assert!((paddle.bounds.right() - pf.right()).abs() < 1e-5);
+        assert_eq!(paddle.velocity_x, 0.0);
+
+        // Driving far left clamps flush to the left wall.
+        paddle.update(
+            5.0,
+            &InputState {
+                move_left: true,
+                ..InputState::default()
+            },
+            &pf,
+        );
+        assert!((paddle.bounds.left() - pf.left()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn paddle_mouse_pointer_tracking_clamps_to_walls_and_preserves_bounds_on_resize() {
+        let pf = PlayfieldBounds::default_virtual();
+        let mut paddle = Paddle::centered_in(&pf);
+
+        // 1:1 tracking inside playfield.
+        paddle.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pointer_x: Some(500.0),
+                ..InputState::default()
+            },
+            &pf,
+        );
+        assert!((paddle.center_x() - 500.0).abs() < 1e-5);
+
+        // Pointer outside left edge clamps flush against left wall.
+        paddle.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pointer_x: Some(0.0),
+                ..InputState::default()
+            },
+            &pf,
+        );
+        assert!((paddle.bounds.left() - pf.left()).abs() < 1e-5);
+
+        // Widening paddle while pinned at left wall keeps it strictly inside playfield.
+        paddle.set_width_clamped(240.0, &pf);
+        assert!((paddle.bounds.width - 240.0).abs() < 1e-5);
+        assert!((paddle.bounds.left() - pf.left()).abs() < 1e-5);
+
+        // Pointer outside right edge clamps flush against right wall.
+        paddle.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pointer_x: Some(VIRTUAL_WIDTH),
+                ..InputState::default()
+            },
+            &pf,
+        );
+        assert!((paddle.bounds.right() - pf.right()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn game_state_updates_paddle_and_attached_ball_only_in_active_phases() {
+        let mut state = GameState::new();
+        let initial_paddle_x = state.paddle.bounds.x;
+
+        // Title ignores paddle movement until launch/start is pressed.
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                move_right: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Title);
+        assert!((state.paddle.bounds.x - initial_paddle_x).abs() < 1e-5);
+
+        // Pressing launch transitions Title -> Serving.
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+
+        // In Serving, moving paddle via pointer also moves attached ball.
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pointer_x: Some(820.0),
+                ..InputState::default()
+            },
+        );
+        assert!((state.paddle.center_x() - 820.0).abs() < 1e-5);
+        assert!((state.balls[0].position.x - state.paddle.center_x()).abs() < 1e-5);
+
+        // Frozen phases ignore paddle controls.
+        for frozen_phase in [GamePhase::Paused, GamePhase::SectorClear, GamePhase::GameOver] {
+            state.phase = frozen_phase;
+            let before = state.paddle.bounds.x;
+            state.update(
+                FIXED_TIMESTEP_DT,
+                &InputState {
+                    move_left: true,
+                    ..InputState::default()
+                },
+            );
+            assert!((state.paddle.bounds.x - before).abs() < 1e-5);
+            assert_eq!(state.paddle.velocity_x, 0.0);
+        }
     }
 }

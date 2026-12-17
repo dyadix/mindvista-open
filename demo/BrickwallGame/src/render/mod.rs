@@ -10,8 +10,12 @@ use crate::levels::BrickKind;
 const LETTERBOX_COLOR: Color = Color::new(0.02, 0.02, 0.03, 1.0);
 const BG_COLOR: Color = Color::new(0.08, 0.09, 0.11, 1.0);
 const PLAYFIELD_BG: Color = Color::new(0.13, 0.15, 0.17, 1.0);
-const PLAYFIELD_BORDER: Color = Color::new(0.42, 0.46, 0.52, 1.0);
+const PLAYFIELD_WALL_FILL: Color = Color::new(0.28, 0.31, 0.36, 1.0);
+const PLAYFIELD_BORDER: Color = Color::new(0.46, 0.50, 0.56, 1.0);
+const MISS_ZONE_BG: Color = Color::new(0.07, 0.06, 0.07, 1.0);
+const MISS_ZONE_LINE: Color = Color::new(0.75, 0.32, 0.20, 0.70);
 const PADDLE_COLOR: Color = Color::new(0.82, 0.85, 0.90, 1.0);
+const PADDLE_CORE_ACCENT: Color = Color::new(0.98, 0.68, 0.25, 1.0);
 const BALL_COLOR: Color = Color::new(0.95, 0.95, 0.97, 1.0);
 const LASER_COLOR: Color = Color::new(1.0, 0.45, 0.25, 1.0);
 const PICKUP_COLOR: Color = Color::new(0.98, 0.72, 0.26, 1.0);
@@ -56,7 +60,35 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
 
     let area = state.playfield.area;
     draw_rectangle(area.x, area.y, area.width, area.height, PLAYFIELD_BG);
-    draw_rectangle_lines(area.x, area.y, area.width, area.height, 2.0, PLAYFIELD_BORDER);
+
+    // Open bottom miss zone below the playfield floor line.
+    let miss_zone = state.playfield.miss_zone();
+    if miss_zone.width > 0.0 && miss_zone.height > 0.0 {
+        draw_rectangle(
+            miss_zone.x,
+            miss_zone.y,
+            miss_zone.width,
+            miss_zone.height,
+            MISS_ZONE_BG,
+        );
+    }
+    draw_line(
+        area.left(),
+        state.playfield.miss_line_y(),
+        area.right(),
+        state.playfield.miss_line_y(),
+        2.0,
+        MISS_ZONE_LINE,
+    );
+
+    // Solid bounded walls on left, right, and top sides.
+    for (_, wall) in state.playfield.solid_walls() {
+        draw_rectangle(wall.x, wall.y, wall.width, wall.height, PLAYFIELD_WALL_FILL);
+    }
+    // Crisp inner wall edge lines (left, top, right — bottom intentionally open).
+    draw_line(area.left(), area.top(), area.left(), area.bottom(), 2.0, PLAYFIELD_BORDER);
+    draw_line(area.right(), area.top(), area.right(), area.bottom(), 2.0, PLAYFIELD_BORDER);
+    draw_line(area.left(), area.top(), area.right(), area.top(), 2.0, PLAYFIELD_BORDER);
 
     for brick in state.bricks.iter().filter(|b| b.is_alive()) {
         let color = brick_color(brick.kind);
@@ -99,6 +131,15 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
         state.paddle.bounds.height,
         PADDLE_COLOR,
     );
+    let accent_w = (state.paddle.bounds.width * 0.36).clamp(16.0, state.paddle.bounds.width);
+    let accent_h = 4.0;
+    draw_rectangle(
+        state.paddle.bounds.center().x - accent_w * 0.5,
+        state.paddle.bounds.center().y - accent_h * 0.5,
+        accent_w,
+        accent_h,
+        PADDLE_CORE_ACCENT,
+    );
 
     for ball in &state.balls {
         draw_circle(ball.position.x, ball.position.y, ball.radius, BALL_COLOR);
@@ -107,7 +148,7 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
     hud::render_hud(state);
 
     if state.phase == GamePhase::Title {
-        let prompt = "BRICKWALL GAME // SCAFFOLD READY";
+        let prompt = "BRICKWALL GAME // PRESS SPACE OR CLICK TO START";
         let dims = measure_text(prompt, None, 28, 1.0);
         let center = area.center();
         draw_text(

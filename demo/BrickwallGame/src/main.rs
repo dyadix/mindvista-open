@@ -9,6 +9,41 @@ use brickwall_game::physics::Vec2 as SimVec2;
 use brickwall_game::render;
 
 const SMOKE_FRAMES_ENV: &str = "BRICKWALL_SMOKE_FRAMES";
+/// Minimum horizontal cursor movement (logical window pixels) before pointer control
+/// overrides paddle position, ignoring sub-pixel noise while preserving slow drags.
+const POINTER_MOVE_EPSILON: f32 = 0.25;
+
+/// Tracks horizontal desktop mouse movement across frames so pointer positioning
+/// never teleports the paddle on startup or from vertical-only cursor motion.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct DesktopPointerTracker {
+    last_screen_x: Option<f32>,
+}
+
+impl DesktopPointerTracker {
+    fn sample(&mut self, screen_pos: SimVec2, viewport: &VirtualViewport) -> Option<f32> {
+        if !screen_pos.x.is_finite() || !screen_pos.y.is_finite() || !viewport.is_valid() {
+            return None;
+        }
+
+        match self.last_screen_x {
+            None => {
+                self.last_screen_x = Some(screen_pos.x);
+                None
+            }
+            Some(prev_x) => {
+                if (screen_pos.x - prev_x).abs() >= POINTER_MOVE_EPSILON {
+                    self.last_screen_x = Some(screen_pos.x);
+                    viewport
+                        .screen_to_virtual_clamped(screen_pos)
+                        .map(|pos| pos.x)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
 
 fn env_var_non_empty(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| !v.is_empty())
@@ -54,15 +89,12 @@ fn parse_smoke_frames(raw: Option<&str>) -> Option<u32> {
         .filter(|&frames| frames > 0)
 }
 
-fn read_desktop_input(viewport: &VirtualViewport) -> InputState {
+fn read_desktop_input(
+    viewport: &VirtualViewport,
+    pointer_tracker: &mut DesktopPointerTracker,
+) -> InputState {
     let (mouse_x, mouse_y) = mouse_position();
-    let pointer_x = if mouse_delta_position().length_squared() > 0.0 {
-        viewport
-            .screen_to_virtual_clamped(SimVec2::new(mouse_x, mouse_y))
-            .map(|pos| pos.x)
-    } else {
-        None
-    };
+    let pointer_x = pointer_tracker.sample(SimVec2::new(mouse_x, mouse_y), viewport);
 
     InputState {
         move_left: is_key_down(KeyCode::Left) || is_key_down(KeyCode::A),
@@ -85,10 +117,11 @@ async fn main() {
     let mut state = GameState::new();
     let mut timestep = FixedTimestep::default();
     let mut input_latch = InputLatch::default();
+    let mut pointer_tracker = DesktopPointerTracker::default();
 
     loop {
         let viewport = VirtualViewport::fit(screen_width(), screen_height());
-        let raw_input = read_desktop_input(&viewport);
+        let raw_input = read_desktop_input(&viewport, &mut pointer_tracker);
         input_latch.push_frame_input(raw_input);
 
         let frame_dt = get_frame_time();
@@ -154,5 +187,31 @@ mod tests {
         assert_eq!(parse_smoke_frames(Some("-3")), None);
         assert_eq!(parse_smoke_frames(Some("abc")), None);
         assert_eq!(parse_smoke_frames(Some(" 5 ")), Some(5));
+    }
+
+    #[test]
+    fn pointer_tracker_ignores_initial_position_vertical_motion_and_accumulates_slow_drags() {
+        // Pillarboxed 1920x720 window: virtual canvas spans screen X in [320..1600] at scale 1.0.
+        let vp = VirtualViewport::fit(1920.0, 720.0);
+        let mut tracker = DesktopPointerTracker::default();
+
+        // First sample establishes baseline without teleporting the paddle.
+        assert_eq!(tracker.sample(SimVec2::new(600.0, 360.0), &vp), None);
+
+        // Vertical-only movement does not emit horizontal pointer_x.
+        assert_eq!(tracker.sample(SimVec2::new(600.0, 420.0), &vp), None);
+
+        // Tiny sub-pixel horizontal moves accumulate until crossing POINTER_MOVE_EPSILON.
+        assert_eq!(tracker.sample(SimVec2::new(600.15, 420.0), &vp), None);
+        let slow_drag = tracker
+            .sample(SimVec2::new(600.30, 420.0), &vp)
+            .expect("accumulated sub-pixel move should emit virtual X");
+        assert!((slow_drag - (600.30 - 320.0)).abs() < 1e-4);
+
+        // Moving into left pillarbox clamps smoothly to virtual 0.0.
+        let clamped_left = tracker
+            .sample(SimVec2::new(50.0, 360.0), &vp)
+            .expect("horizontal move into pillarbox should emit clamped X");
+        assert!((clamped_left - 0.0).abs() < 1e-5);
     }
 }

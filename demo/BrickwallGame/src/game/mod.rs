@@ -42,25 +42,98 @@ pub struct InputState {
     pub pause_pressed: bool,
 }
 
+/// Default paddle width in virtual units.
+pub const DEFAULT_PADDLE_WIDTH: f32 = 160.0;
+/// Default paddle height in virtual units.
+pub const DEFAULT_PADDLE_HEIGHT: f32 = 22.0;
+/// Default vertical offset from the playfield bottom line to the paddle top edge.
+pub const DEFAULT_PADDLE_BOTTOM_OFFSET: f32 = 48.0;
+/// Default keyboard paddle movement speed in virtual units per second.
+pub const DEFAULT_PADDLE_SPEED: f32 = 680.0;
+
 /// Player-controlled paddle at the bottom of the playfield.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Paddle {
     pub bounds: Rect,
     pub base_width: f32,
     pub speed: f32,
+    /// Actual horizontal velocity during the most recent simulation step (virtual units/s).
+    pub velocity_x: f32,
 }
 
 impl Paddle {
     pub fn centered_in(playfield: &PlayfieldBounds) -> Self {
-        let base_width = 160.0;
-        let height = 22.0;
-        let x = playfield.area.center().x - base_width * 0.5;
-        let y = playfield.area.bottom() - 48.0;
+        let base_width = DEFAULT_PADDLE_WIDTH;
+        let height = DEFAULT_PADDLE_HEIGHT;
+        let x = playfield.clamp_horizontal_x(
+            playfield.area.center().x - base_width * 0.5,
+            base_width,
+        );
+        let y = playfield.bottom() - DEFAULT_PADDLE_BOTTOM_OFFSET;
         Self {
             bounds: Rect::new(x, y, base_width, height),
             base_width,
-            speed: 680.0,
+            speed: DEFAULT_PADDLE_SPEED,
+            velocity_x: 0.0,
         }
+    }
+
+    pub fn center_x(&self) -> f32 {
+        self.bounds.center().x
+    }
+
+    /// Clamps the paddle strictly between the solid left and right playfield walls.
+    pub fn clamp_to_playfield(&mut self, playfield: &PlayfieldBounds) {
+        self.bounds.x = playfield.clamp_horizontal_x(self.bounds.x, self.bounds.width);
+    }
+
+    /// Positions the paddle centered at `target_center_x`, clamped within the playfield walls.
+    pub fn set_center_x_clamped(&mut self, target_center_x: f32, playfield: &PlayfieldBounds) {
+        if !target_center_x.is_finite() {
+            return;
+        }
+        self.bounds.x = playfield
+            .clamp_horizontal_x(target_center_x - self.bounds.width * 0.5, self.bounds.width);
+    }
+
+    /// Resizes the paddle width around its current center while keeping it inside the walls.
+    pub fn set_width_clamped(&mut self, new_width: f32, playfield: &PlayfieldBounds) {
+        if !new_width.is_finite() || new_width <= 0.0 {
+            return;
+        }
+        let center_x = self.center_x();
+        let clamped_width = new_width.min(playfield.area.width.max(1.0));
+        self.bounds.width = clamped_width;
+        self.set_center_x_clamped(center_x, playfield);
+    }
+
+    /// Updates horizontal paddle position from desktop keyboard (Left/Right or A/D)
+    /// or 1:1 mouse/pointer tracking, always bounded by the left and right playfield walls.
+    pub fn update(&mut self, dt: f32, input: &InputState, playfield: &PlayfieldBounds) {
+        let prev_x = self.bounds.x;
+        let keyboard_active = input.move_left || input.move_right;
+
+        if keyboard_active {
+            let dir = (input.move_right as i8 - input.move_left as i8) as f32;
+            if dt.is_finite() && dt > 0.0 {
+                self.bounds.x += dir * self.speed * dt;
+            }
+            self.clamp_to_playfield(playfield);
+        } else if let Some(pointer_x) = input.pointer_x {
+            if pointer_x.is_finite() {
+                self.set_center_x_clamped(pointer_x, playfield);
+            } else {
+                self.clamp_to_playfield(playfield);
+            }
+        } else {
+            self.clamp_to_playfield(playfield);
+        }
+
+        self.velocity_x = if dt.is_finite() && dt > f32::EPSILON {
+            (self.bounds.x - prev_x) / dt
+        } else {
+            0.0
+        };
     }
 }
 
@@ -76,12 +149,23 @@ pub struct Ball {
 impl Ball {
     pub fn resting_on(paddle: &Paddle) -> Self {
         let radius = 11.0;
-        Self {
-            position: Vec2::new(paddle.bounds.center().x, paddle.bounds.top() - radius - 2.0),
+        let mut ball = Self {
+            position: Vec2::ZERO,
             velocity: Vec2::ZERO,
             radius,
             attached_to_paddle: true,
-        }
+        };
+        ball.sync_to_paddle(paddle);
+        ball
+    }
+
+    /// Keeps an attached ball centered directly above the paddle's top surface.
+    pub fn sync_to_paddle(&mut self, paddle: &Paddle) {
+        self.position = Vec2::new(
+            paddle.bounds.center().x,
+            paddle.bounds.top() - self.radius - 2.0,
+        );
+        self.velocity = Vec2::ZERO;
     }
 }
 
@@ -160,12 +244,37 @@ impl GameState {
     }
 
     /// Advances the simulation by one fixed step.
-    ///
-    /// Detailed gameplay physics, paddle controls, collisions, and state transitions
-    /// will be filled in by subsequent implementation steps.
-    pub fn update(&mut self, dt: f32, _input: &InputState) {
-        if self.phase == GamePhase::Playing {
-            self.active_modules.tick(dt);
+    pub fn update(&mut self, dt: f32, input: &InputState) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+
+        match self.phase {
+            GamePhase::Title => {
+                self.paddle.velocity_x = 0.0;
+                if input.launch_or_fire {
+                    self.phase = GamePhase::Serving;
+                }
+            }
+            GamePhase::Serving => {
+                self.update_paddle_and_attached_balls(dt, input);
+            }
+            GamePhase::Playing => {
+                self.active_modules.tick(dt);
+                self.update_paddle_and_attached_balls(dt, input);
+            }
+            GamePhase::Paused | GamePhase::SectorClear | GamePhase::GameOver => {
+                self.paddle.velocity_x = 0.0;
+            }
+        }
+    }
+
+    fn update_paddle_and_attached_balls(&mut self, dt: f32, input: &InputState) {
+        self.paddle.update(dt, input, &self.playfield);
+        for ball in &mut self.balls {
+            if ball.attached_to_paddle {
+                ball.sync_to_paddle(&self.paddle);
+            }
         }
     }
 }
