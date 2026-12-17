@@ -121,7 +121,8 @@ impl Default for FixedTimestep {
 /// Bridges per-render-frame desktop input sampling with a fixed-timestep simulation loop.
 ///
 /// - Continuous actions (`move_left`, `move_right`) always reflect the latest sampled frame.
-/// - Edge-triggered actions (`launch_or_fire`, `pause_pressed`) and mouse moves (`pointer_x`)
+/// - Edge-triggered actions (`launch_or_fire`, `pause_pressed`, `restart_pressed`,
+///   `return_to_title_pressed`) and mouse moves (`pointer_x`)
 ///   are latched across 0-step frames (e.g. 120/144 Hz displays) so presses are never dropped,
 ///   and consumed on the first simulation step so multi-step catch-up frames never double-fire.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -131,6 +132,8 @@ pub struct InputLatch {
     pending_pointer_x: Option<f32>,
     pending_launch_or_fire: bool,
     pending_pause_pressed: bool,
+    pending_restart_pressed: bool,
+    pending_return_to_title_pressed: bool,
 }
 
 impl InputLatch {
@@ -147,6 +150,8 @@ impl InputLatch {
 
         self.pending_launch_or_fire |= raw.launch_or_fire;
         self.pending_pause_pressed |= raw.pause_pressed;
+        self.pending_restart_pressed |= raw.restart_pressed;
+        self.pending_return_to_title_pressed |= raw.return_to_title_pressed;
     }
 
     /// Produces the input snapshot for one fixed simulation step and consumes latched edges.
@@ -157,9 +162,13 @@ impl InputLatch {
             pointer_x: self.pending_pointer_x.take(),
             launch_or_fire: self.pending_launch_or_fire,
             pause_pressed: self.pending_pause_pressed,
+            restart_pressed: self.pending_restart_pressed,
+            return_to_title_pressed: self.pending_return_to_title_pressed,
         };
         self.pending_launch_or_fire = false;
         self.pending_pause_pressed = false;
+        self.pending_restart_pressed = false;
+        self.pending_return_to_title_pressed = false;
         input
     }
 }

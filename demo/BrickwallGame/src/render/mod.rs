@@ -4,7 +4,7 @@ pub mod hud;
 
 use macroquad::prelude::*;
 
-use crate::game::{GamePhase, GameState, VirtualViewport, format_score};
+use crate::game::{GamePhase, GameState, ResumePhase, VirtualViewport, format_score};
 use crate::levels::{Brick, BrickSurfaceDetail, Rgba};
 
 const LETTERBOX_COLOR: Color = Color::new(0.02, 0.02, 0.03, 1.0);
@@ -132,32 +132,24 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
 
     hud::render_hud(state);
 
-    if state.phase == GamePhase::Title {
-        let prompt = "BRICKWALL GAME // PRESS SPACE OR CLICK TO START";
-        let dims = measure_text(prompt, None, 28, 1.0);
-        let center = area.center();
-        draw_text(
-            prompt,
-            center.x - dims.width * 0.5,
-            center.y,
-            28.0,
-            Color::new(0.98, 0.68, 0.25, 1.0),
-        );
-    } else if state.phase == GamePhase::Serving {
-        let prompt = "PRESS SPACE OR CLICK TO LAUNCH";
-        let dims = measure_text(prompt, None, 22, 1.0);
-        let center = area.center();
-        draw_text(
-            prompt,
-            center.x - dims.width * 0.5,
-            center.y + 40.0,
-            22.0,
-            Color::new(0.98, 0.68, 0.25, 0.90),
-        );
-    } else if state.phase == GamePhase::SectorClear {
-        draw_sector_clear_overlay(state);
-    } else if state.phase == GamePhase::GameOver {
-        draw_game_over_overlay(state);
+    match state.phase {
+        GamePhase::Title => draw_title_overlay(state),
+        GamePhase::Serving => {
+            let prompt = "PRESS SPACE OR CLICK TO LAUNCH";
+            let dims = measure_text(prompt, None, 22, 1.0);
+            let center = area.center();
+            draw_text(
+                prompt,
+                center.x - dims.width * 0.5,
+                center.y + 40.0,
+                22.0,
+                Color::new(0.98, 0.68, 0.25, 0.90),
+            );
+        }
+        GamePhase::Playing => {}
+        GamePhase::Paused => draw_paused_overlay(state),
+        GamePhase::SectorClear => draw_sector_clear_overlay(state),
+        GamePhase::GameOver => draw_game_over_overlay(state),
     }
 
     // Restore default screen-space camera and mask letterbox/pillarbox margins.
@@ -305,6 +297,114 @@ fn draw_brick_cracks(b: crate::physics::Rect, crack_level: u8, color: Color) {
     }
 }
 
+/// Renders a clean minimal Title/Start overlay centered over the playfield.
+fn draw_title_overlay(state: &GameState) {
+    let area = state.playfield.area;
+    let center = area.center();
+    let panel_w = 600.0;
+    let panel_h = 156.0;
+    let panel_x = center.x - panel_w * 0.5;
+    let panel_y = center.y - panel_h * 0.5;
+
+    let panel_bg = Color::new(0.08, 0.10, 0.12, 0.92);
+    let accent = Color::new(0.98, 0.68, 0.25, 1.0);
+    let primary = Color::new(0.95, 0.96, 0.98, 1.0);
+    let muted = Color::new(0.65, 0.70, 0.76, 1.0);
+
+    draw_rectangle(panel_x, panel_y, panel_w, panel_h, panel_bg);
+    draw_rectangle_lines(panel_x, panel_y, panel_w, panel_h, 2.0, accent);
+
+    let title = "BRICKWALL GAME";
+    let title_dims = measure_text(title, None, 34, 1.0);
+    draw_text(
+        title,
+        center.x - title_dims.width * 0.5,
+        panel_y + 48.0,
+        34.0,
+        accent,
+    );
+
+    let start_prompt = "PRESS SPACE, ENTER, OR CLICK TO START";
+    let start_dims = measure_text(start_prompt, None, 20, 1.0);
+    draw_text(
+        start_prompt,
+        center.x - start_dims.width * 0.5,
+        panel_y + 92.0,
+        20.0,
+        primary,
+    );
+
+    let controls = "MOVE: A/D, ARROWS, OR MOUSE   PAUSE: P / ESC";
+    let controls_dims = measure_text(controls, None, 17, 1.0);
+    draw_text(
+        controls,
+        center.x - controls_dims.width * 0.5,
+        panel_y + 128.0,
+        17.0,
+        muted,
+    );
+}
+
+/// Renders a clean minimal Pause overlay over the frozen playfield.
+fn draw_paused_overlay(state: &GameState) {
+    let area = state.playfield.area;
+    draw_rectangle(
+        area.x,
+        area.y,
+        area.width,
+        area.height,
+        Color::new(0.04, 0.05, 0.07, 0.55),
+    );
+
+    let center = area.center();
+    let panel_w = 560.0;
+    let panel_h = 156.0;
+    let panel_x = center.x - panel_w * 0.5;
+    let panel_y = center.y - panel_h * 0.5;
+
+    let panel_bg = Color::new(0.08, 0.10, 0.12, 0.94);
+    let accent = Color::new(0.98, 0.68, 0.25, 1.0);
+    let primary = Color::new(0.95, 0.96, 0.98, 1.0);
+    let muted = Color::new(0.65, 0.70, 0.76, 1.0);
+
+    draw_rectangle(panel_x, panel_y, panel_w, panel_h, panel_bg);
+    draw_rectangle_lines(panel_x, panel_y, panel_w, panel_h, 2.0, accent);
+
+    let title = "PAUSED";
+    let title_dims = measure_text(title, None, 34, 1.0);
+    draw_text(
+        title,
+        center.x - title_dims.width * 0.5,
+        panel_y + 48.0,
+        34.0,
+        accent,
+    );
+
+    let resume_label = match state.paused_from() {
+        Some(ResumePhase::Serving) => "SERVING",
+        Some(ResumePhase::Playing) | None => "PLAYING",
+    };
+    let subtitle = format!("{} // {}", state.sector.code, resume_label);
+    let sub_dims = measure_text(&subtitle, None, 20, 1.0);
+    draw_text(
+        &subtitle,
+        center.x - sub_dims.width * 0.5,
+        panel_y + 88.0,
+        20.0,
+        primary,
+    );
+
+    let prompt = "P / ESC: RESUME   R: RESTART   BACKSPACE: TITLE";
+    let prompt_dims = measure_text(prompt, None, 17, 1.0);
+    draw_text(
+        prompt,
+        center.x - prompt_dims.width * 0.5,
+        panel_y + 126.0,
+        17.0,
+        muted,
+    );
+}
+
 /// Renders a clean minimal overlay when the active sector is cleared, showing the
 /// completion banner, next sector destination, and manual/automatic advance cue.
 fn draw_sector_clear_overlay(state: &GameState) {
@@ -376,7 +476,7 @@ fn draw_sector_clear_overlay(state: &GameState) {
     {
         "PRESS SPACE OR CLICK FOR NEXT SECTOR"
     } else {
-        "CAMPAIGN COMPLETE"
+        "CAMPAIGN COMPLETE // R: RESTART   BACKSPACE: TITLE"
     };
     let prompt_dims = measure_text(prompt, None, 18, 1.0);
     draw_text(
@@ -405,8 +505,8 @@ fn draw_sector_clear_overlay(state: &GameState) {
 fn draw_game_over_overlay(state: &GameState) {
     let area = state.playfield.area;
     let center = area.center();
-    let panel_w = 560.0;
-    let panel_h = 172.0;
+    let panel_w = 580.0;
+    let panel_h = 204.0;
     let panel_x = center.x - panel_w * 0.5;
     let panel_y = center.y - panel_h * 0.5;
 
@@ -424,7 +524,7 @@ fn draw_game_over_overlay(state: &GameState) {
     draw_text(
         title,
         center.x - title_dims.width * 0.5,
-        panel_y + 46.0,
+        panel_y + 44.0,
         30.0,
         danger,
     );
@@ -434,7 +534,7 @@ fn draw_game_over_overlay(state: &GameState) {
     draw_text(
         subtitle,
         center.x - sub_dims.width * 0.5,
-        panel_y + 78.0,
+        panel_y + 76.0,
         22.0,
         primary,
     );
@@ -448,7 +548,7 @@ fn draw_game_over_overlay(state: &GameState) {
     draw_text(
         &score_line,
         center.x - score_dims.width * 0.5,
-        panel_y + 116.0,
+        panel_y + 114.0,
         20.0,
         accent,
     );
@@ -461,8 +561,22 @@ fn draw_game_over_overlay(state: &GameState) {
     draw_text(
         &stats_line,
         center.x - stats_dims.width * 0.5,
-        panel_y + 148.0,
+        panel_y + 146.0,
         18.0,
         muted,
+    );
+
+    let restart_prompt = if state.can_restart_from_game_over_with_launch() {
+        "SPACE / CLICK / R: RESTART   ESC / BACKSPACE: TITLE"
+    } else {
+        "R: RESTART   ESC / BACKSPACE: TITLE"
+    };
+    let prompt_dims = measure_text(restart_prompt, None, 17, 1.0);
+    draw_text(
+        restart_prompt,
+        center.x - prompt_dims.width * 0.5,
+        panel_y + 180.0,
+        17.0,
+        primary,
     );
 }

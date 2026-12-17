@@ -18,13 +18,14 @@ mod tests {
     use macroquad::prelude::vec3;
 
     use crate::game::{
-        Ball, BallLossOutcome, DEFAULT_MAX_COMBO_MULTIPLIER, DEFAULT_MAX_INTEGRITY,
-        DesktopPlatform, FIXED_TIMESTEP_DT, FixedTimestep, GamePhase, GameState,
-        HIGH_SCORE_FILENAME, HighScoreError, HighScoreStore, INITIAL_INTEGRITY, InputLatch,
-        InputState, IntegrityStatus, LaserBolt, Paddle, ScoreState, ScoringConfig,
-        SystemIntegrity, VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, VirtualViewport,
-        brick_hit_base_points, format_score, parse_high_score, resolve_high_score_path_for,
-        serialize_high_score,
+        Ball, BallLossOutcome, DEFAULT_GAME_OVER_RESTART_LOCKOUT_SECONDS,
+        DEFAULT_MAX_COMBO_MULTIPLIER, DEFAULT_MAX_INTEGRITY, DesktopPlatform, FIXED_TIMESTEP_DT,
+        FixedTimestep, GamePhase, GameState, HIGH_SCORE_FILENAME, HighScoreError, HighScoreStore,
+        INITIAL_INTEGRITY, InputLatch, InputState, IntegrityStatus, LaserBolt, Paddle,
+        PhaseTransition, ResumePhase, ScoreState, ScoringConfig, StateMachineConfig,
+        SystemIntegrity, TransitionReason, VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT, VIRTUAL_WIDTH,
+        VirtualViewport, brick_hit_base_points, format_score, parse_high_score,
+        resolve_high_score_path_for, serialize_high_score,
     };
     use crate::levels::{
         Brick, BrickDamageState, BrickDurability, BrickHitOutcome, BrickKind, BrickSurfaceDetail,
@@ -264,13 +265,15 @@ mod tests {
     fn input_latch_preserves_edges_across_zero_step_frames_and_avoids_double_fire() {
         let mut latch = InputLatch::default();
 
-        // Frame 1 (0 steps executed): user presses launch/pause and moves pointer.
+        // Frame 1 (0 steps executed): user presses launch/pause/restart/title and moves pointer.
         latch.push_frame_input(InputState {
             move_left: true,
             move_right: false,
             pointer_x: Some(512.0),
             launch_or_fire: true,
             pause_pressed: true,
+            restart_pressed: true,
+            return_to_title_pressed: true,
         });
 
         // Frame 2 (before step runs): keys released, pointer stationary.
@@ -280,6 +283,8 @@ mod tests {
             pointer_x: None,
             launch_or_fire: false,
             pause_pressed: false,
+            restart_pressed: false,
+            return_to_title_pressed: false,
         });
 
         // Wait — keyboard move_left cleared pointer_x; let's check both behaviors explicitly:
@@ -288,6 +293,8 @@ mod tests {
         assert!(step1.move_left);
         assert!(step1.launch_or_fire);
         assert!(step1.pause_pressed);
+        assert!(step1.restart_pressed);
+        assert!(step1.return_to_title_pressed);
         assert_eq!(step1.pointer_x, None);
 
         // Step 2 in the same multi-step catch-up frame: continuous input persists, edges do not.
@@ -295,6 +302,8 @@ mod tests {
         assert!(step2.move_left);
         assert!(!step2.launch_or_fire);
         assert!(!step2.pause_pressed);
+        assert!(!step2.restart_pressed);
+        assert!(!step2.return_to_title_pressed);
 
         // Pointer move latched across a 0-step frame without keyboard override survives to step.
         latch.push_frame_input(InputState {
@@ -3037,5 +3046,568 @@ mod tests {
         assert_eq!(state.score.combo_multiplier, 1);
         assert!(state.active_modules.modules.is_empty());
         assert!(state.falling_powerups.is_empty());
+    }
+
+    #[test]
+    fn state_machine_phase_metadata_and_config_sanitization_work() {
+        let cases = [
+            (GamePhase::Title, "TITLE", false, false, true, false),
+            (GamePhase::Serving, "SERVING", true, true, false, true),
+            (GamePhase::Playing, "PLAYING", true, true, false, true),
+            (GamePhase::Paused, "PAUSED", false, false, true, false),
+            (GamePhase::SectorClear, "SECTOR CLEAR", false, false, true, false),
+            (GamePhase::GameOver, "GAME OVER", false, false, true, false),
+        ];
+
+        for (phase, label, active, pausable, frozen, paddle_ctrl) in cases {
+            assert_eq!(phase.label(), label);
+            assert_eq!(phase.is_active_play(), active);
+            assert_eq!(phase.is_pausable(), pausable);
+            assert_eq!(phase.is_simulation_frozen(), frozen);
+            assert_eq!(phase.allows_paddle_control(), paddle_ctrl);
+        }
+
+        assert_eq!(ResumePhase::from_phase(GamePhase::Serving), Some(ResumePhase::Serving));
+        assert_eq!(ResumePhase::from_phase(GamePhase::Playing), Some(ResumePhase::Playing));
+        assert_eq!(ResumePhase::from_phase(GamePhase::Title), None);
+        assert_eq!(ResumePhase::from_phase(GamePhase::Paused), None);
+        assert_eq!(ResumePhase::from_phase(GamePhase::SectorClear), None);
+        assert_eq!(ResumePhase::from_phase(GamePhase::GameOver), None);
+        assert_eq!(ResumePhase::Serving.into_phase(), GamePhase::Serving);
+        assert_eq!(ResumePhase::Playing.into_phase(), GamePhase::Playing);
+
+        let default_cfg = StateMachineConfig::default();
+        assert!(
+            (default_cfg.sanitized_game_over_lockout() - DEFAULT_GAME_OVER_RESTART_LOCKOUT_SECONDS)
+                .abs()
+                < 1e-6
+        );
+        assert_eq!(
+            StateMachineConfig {
+                game_over_restart_lockout_seconds: -2.0
+            }
+            .sanitized_game_over_lockout(),
+            0.0
+        );
+        assert!(
+            (StateMachineConfig {
+                game_over_restart_lockout_seconds: f32::NAN
+            }
+            .sanitized_game_over_lockout()
+                - DEFAULT_GAME_OVER_RESTART_LOCKOUT_SECONDS)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (StateMachineConfig {
+                game_over_restart_lockout_seconds: f32::INFINITY
+            }
+            .sanitized_game_over_lockout()
+                - DEFAULT_GAME_OVER_RESTART_LOCKOUT_SECONDS)
+                .abs()
+                < 1e-6
+        );
+    }
+
+    #[test]
+    fn pause_and_resume_preserve_serving_and_playing_state_and_freeze_simulation() {
+        let mut state = GameState::new();
+
+        // Title is not pausable.
+        assert!(!state.pause());
+        assert!(!state.resume());
+        assert!(!state.toggle_pause());
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pause_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Title);
+
+        // Start game: Title -> Serving.
+        assert!(state.start_game());
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert!(!state.start_game(), "start_game only transitions from Title");
+
+        // Move paddle slightly in Serving, then press pause AND launch on the same tick:
+        // Pause takes priority so the ball is NOT launched.
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pointer_x: Some(740.0),
+                ..InputState::default()
+            },
+        );
+        let serving_paddle_x = state.paddle.bounds.x;
+        let serving_ball_pos = state.balls[0].position;
+
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pause_pressed: true,
+                launch_or_fire: true,
+                move_left: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Paused);
+        assert_eq!(state.paused_from(), Some(ResumePhase::Serving));
+        assert_eq!(state.paddle.velocity_x, 0.0);
+        assert!((state.paddle.bounds.x - serving_paddle_x).abs() < 1e-5);
+        assert!(state.balls[0].attached_to_paddle);
+        assert_eq!(state.balls[0].position, serving_ball_pos);
+        assert_eq!(
+            state.last_transition(),
+            Some(PhaseTransition {
+                from: GamePhase::Serving,
+                to: GamePhase::Paused,
+                reason: TransitionReason::Pause,
+            })
+        );
+
+        // While paused from Serving, movement and launch inputs leave everything frozen.
+        for _ in 0..10 {
+            state.update(
+                FIXED_TIMESTEP_DT,
+                &InputState {
+                    move_right: true,
+                    launch_or_fire: true,
+                    ..InputState::default()
+                },
+            );
+        }
+        assert_eq!(state.phase, GamePhase::Paused);
+        assert!((state.paddle.bounds.x - serving_paddle_x).abs() < 1e-5);
+        assert!(state.balls[0].attached_to_paddle);
+
+        // Press pause again to resume back to Serving.
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pause_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.paused_from(), None);
+        assert!(state.balls[0].attached_to_paddle);
+
+        // Launch into Playing and set up active module timer + known ball state.
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Playing);
+        state
+            .active_modules
+            .activate_or_refresh(PowerUpKind::OversizedBeam, 8.0);
+        state.balls = vec![Ball::free(
+            Vec2::new(state.playfield.area.center().x, 450.0),
+            Vec2::new(140.0, -320.0),
+        )];
+        let playing_ball_pos = state.balls[0].position;
+        let playing_ball_vel = state.balls[0].velocity;
+        let playing_paddle_x = state.paddle.bounds.x;
+
+        // Pause during Playing via pause_pressed.
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pause_pressed: true,
+                move_left: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Paused);
+        assert_eq!(state.paused_from(), Some(ResumePhase::Playing));
+        assert_eq!(state.balls[0].position, playing_ball_pos);
+        assert_eq!(state.balls[0].velocity, playing_ball_vel);
+
+        // Hold Paused for 2.0 seconds of simulation ticks: ball, paddle, and module timers freeze!
+        for _ in 0..120 {
+            state.update(
+                FIXED_TIMESTEP_DT,
+                &InputState {
+                    move_left: true,
+                    pointer_x: Some(300.0),
+                    ..InputState::default()
+                },
+            );
+        }
+        assert_eq!(state.phase, GamePhase::Paused);
+        assert_eq!(state.balls[0].position, playing_ball_pos);
+        assert_eq!(state.balls[0].velocity, playing_ball_vel);
+        assert!((state.paddle.bounds.x - playing_paddle_x).abs() < 1e-5);
+        assert!(
+            (state.active_modules.modules[0].remaining_seconds - 8.0).abs() < 1e-5,
+            "active module timers must not decay while paused"
+        );
+
+        // Resume back to Playing and verify physics & module timer resume on the following tick.
+        assert!(state.toggle_pause());
+        assert_eq!(state.phase, GamePhase::Playing);
+        assert_eq!(state.paused_from(), None);
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert!(state.balls[0].position.y < playing_ball_pos.y);
+        assert!(state.active_modules.modules[0].remaining_seconds < 8.0);
+
+        // External direct phase mutation to Paused still recovers cleanly via ball-state fallback.
+        state.phase = GamePhase::Paused;
+        assert!(state.resume());
+        assert_eq!(state.phase, GamePhase::Playing);
+
+        state.balls = vec![Ball::resting_on(&state.paddle)];
+        state.phase = GamePhase::Paused;
+        assert!(state.resume());
+        assert_eq!(state.phase, GamePhase::Serving);
+    }
+
+    #[test]
+    fn game_over_restart_and_return_to_title_reset_run_while_preserving_high_score() {
+        let mut state = GameState::with_high_score(1_000);
+        assert!(state.start_game());
+        assert!(state.load_sector(2));
+        state.campaign_cycle = 2;
+        state.sectors_cleared = 6;
+        state.phase = GamePhase::Playing;
+
+        // Score past the initial high score, damage bricks, and add active hazards.
+        state.score.record_brick_hit(BrickKind::RivetedMetal, true);
+        state.score.record_brick_hit(BrickKind::RivetedMetal, true);
+        state.score.record_brick_hit(BrickKind::RivetedMetal, true);
+        assert!(state.score.score > 1_000);
+        let peak_high_score = state.score.high_score;
+        assert!(state.score.has_unsaved_high_score());
+
+        for brick in state.bricks.iter_mut().take(3) {
+            brick.hit();
+        }
+        state
+            .active_modules
+            .activate_or_refresh(PowerUpKind::LaserExt, 10.0);
+        state.integrity = 1;
+        assert_eq!(state.handle_ball_loss(), BallLossOutcome::GameOver);
+        assert_eq!(state.phase, GamePhase::GameOver);
+        assert!(!state.can_restart_from_game_over_with_launch());
+
+        // Brief lockout prevents accidental Space/Click dismissal right after losing the last ball.
+        state.update(
+            0.2,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::GameOver);
+        assert!(!state.can_restart_from_game_over_with_launch());
+
+        // Once lockout elapses, Space/Click (`launch_or_fire`) restarts cleanly into Serving.
+        state.update(
+            DEFAULT_GAME_OVER_RESTART_LOCKOUT_SECONDS,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(
+            state.last_transition(),
+            Some(PhaseTransition {
+                from: GamePhase::GameOver,
+                to: GamePhase::Serving,
+                reason: TransitionReason::RestartGame,
+            })
+        );
+        assert_eq!(state.sector_index, 0);
+        assert_eq!(state.sector.code, "SECTOR 03-B");
+        assert_eq!(state.campaign_cycle, 1);
+        assert_eq!(state.sectors_cleared, 0);
+        assert_eq!(state.sector_clear, None);
+        assert_eq!(state.sector_progress().destroyed, 0);
+        assert_eq!(state.integrity, INITIAL_INTEGRITY);
+        assert_eq!(state.score.score, 0);
+        assert_eq!(state.score.combo_multiplier, 1);
+        assert_eq!(state.score.consecutive_hits, 0);
+        assert_eq!(state.score.bricks_destroyed, 0);
+        assert_eq!(
+            state.score.high_score, peak_high_score,
+            "restart must preserve high_score"
+        );
+        assert!(
+            state.score.has_unsaved_high_score(),
+            "restart must not drop unsaved high_score dirty flag"
+        );
+        assert_eq!(state.balls.len(), 1);
+        assert!(state.balls[0].attached_to_paddle);
+        assert!((state.paddle.center_x() - state.playfield.area.center().x).abs() < 1e-4);
+        assert!((state.paddle.bounds.width - state.paddle.base_width).abs() < 1e-5);
+        assert!(state.lasers.is_empty());
+        assert!(state.falling_powerups.is_empty());
+        assert!(state.active_modules.modules.is_empty());
+
+        // Explicit `restart_pressed` (`R`) restarts immediately in GameOver even during lockout.
+        state.integrity = 1;
+        state.phase = GamePhase::Playing;
+        state.handle_ball_loss();
+        assert_eq!(state.phase, GamePhase::GameOver);
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                restart_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.integrity, INITIAL_INTEGRITY);
+
+        // Esc (`pause_pressed`) or Backspace (`return_to_title_pressed`) in GameOver returns to Title cleanly.
+        state.integrity = 1;
+        state.phase = GamePhase::Playing;
+        state.score.record_brick_hit(BrickKind::Terracotta, true);
+        state.handle_ball_loss();
+        assert_eq!(state.phase, GamePhase::GameOver);
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pause_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Title);
+        assert_eq!(state.integrity, INITIAL_INTEGRITY);
+        assert_eq!(state.score.score, 0);
+        assert_eq!(state.score.high_score, peak_high_score);
+        assert_eq!(state.balls.len(), 1);
+        assert!(state.balls[0].attached_to_paddle);
+
+        // Restart and Return-to-Title also work cleanly from Paused and non-looping SectorClear.
+        assert!(state.start_game());
+        assert!(state.load_sector(1));
+        state.score.record_brick_hit(BrickKind::RivetedMetal, true);
+        assert!(state.pause());
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                restart_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.sector_index, 0);
+        assert_eq!(state.score.score, 0);
+
+        assert!(state.pause());
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                return_to_title_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Title);
+
+        // Non-looping campaign complete in SectorClear can be restarted with R.
+        state.progression = SectorProgressionConfig {
+            auto_advance_delay: None,
+            loop_catalog: false,
+        };
+        assert!(state.start_game());
+        assert!(state.load_sector(state.sector_count() - 1));
+        state.phase = GamePhase::Playing;
+        for brick in &mut state.bricks {
+            if brick.is_destructible() {
+                brick.hp = 0;
+            }
+        }
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert_eq!(state.phase, GamePhase::SectorClear);
+        assert!(!state.sector_clear.as_ref().unwrap().has_next_sector());
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                restart_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.sector_index, 0);
+        assert_eq!(state.sectors_cleared, 0);
+    }
+
+    #[test]
+    fn full_game_state_machine_lifecycle_traverses_all_six_phases() {
+        let mut state = GameState::with_high_score(250);
+        assert_eq!(state.phase, GamePhase::Title);
+        assert_eq!(state.state_machine.transition_count(), 0);
+
+        // 1. Title -> Serving
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(
+            state.last_transition().unwrap().reason,
+            TransitionReason::StartGame
+        );
+
+        // 2. Serving -> Paused -> Serving
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pause_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Paused);
+        assert_eq!(state.paused_from(), Some(ResumePhase::Serving));
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pause_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+
+        // 3. Serving -> Playing
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Playing);
+        assert_eq!(
+            state.last_transition().unwrap().reason,
+            TransitionReason::LaunchBall
+        );
+
+        // 4. Playing -> Paused -> Playing
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pause_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Paused);
+        assert_eq!(state.paused_from(), Some(ResumePhase::Playing));
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pause_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Playing);
+
+        // 5. Playing -> SectorClear -> Serving (Sector 1)
+        state.score.record_brick_hit(BrickKind::RivetedMetal, true);
+        for brick in &mut state.bricks {
+            if brick.is_destructible() {
+                brick.hp = 0;
+            }
+        }
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert_eq!(state.phase, GamePhase::SectorClear);
+        assert_eq!(state.sectors_cleared, 1);
+        assert_eq!(
+            state.last_transition().unwrap().reason,
+            TransitionReason::SectorCleared
+        );
+
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.sector_index, 1);
+        assert_eq!(
+            state.last_transition().unwrap().reason,
+            TransitionReason::AdvanceNextSector
+        );
+
+        // 6. Serving -> Playing -> BallLostReset -> Serving -> Playing -> ... -> GameOver
+        for expected_remaining in [2u8, 1, 0] {
+            state.update(
+                FIXED_TIMESTEP_DT,
+                &InputState {
+                    launch_or_fire: true,
+                    ..InputState::default()
+                },
+            );
+            assert_eq!(state.phase, GamePhase::Playing);
+            state.balls = vec![Ball::free(
+                Vec2::new(
+                    state.playfield.right() - 24.0,
+                    state.playfield.miss_line_y() + DEFAULT_BALL_RADIUS + 4.0,
+                ),
+                Vec2::new(0.0, DEFAULT_BALL_SPEED),
+            )];
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            assert_eq!(state.integrity, expected_remaining);
+            if expected_remaining > 0 {
+                assert_eq!(state.phase, GamePhase::Serving);
+                assert_eq!(
+                    state.last_transition().unwrap().reason,
+                    TransitionReason::BallLostReset
+                );
+            } else {
+                assert_eq!(state.phase, GamePhase::GameOver);
+                assert_eq!(
+                    state.last_transition().unwrap().reason,
+                    TransitionReason::IntegrityDepleted
+                );
+            }
+        }
+
+        // 7. GameOver -> Serving (Restart) -> Paused -> Title
+        state.update(
+            DEFAULT_GAME_OVER_RESTART_LOCKOUT_SECONDS,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.sector_index, 0);
+        assert_eq!(state.integrity, INITIAL_INTEGRITY);
+        assert_eq!(state.score.score, 0);
+        assert_eq!(state.score.high_score, 500);
+
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                pause_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Paused);
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                return_to_title_pressed: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Title);
+        assert_eq!(
+            state.last_transition().unwrap().reason,
+            TransitionReason::ReturnToTitle
+        );
+        assert!(state.state_machine.transition_count() >= 15);
     }
 }

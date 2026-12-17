@@ -3,6 +3,7 @@
 pub mod highscore;
 pub mod integrity;
 pub mod scoring;
+pub mod state_machine;
 pub mod timestep;
 pub mod viewport;
 
@@ -17,6 +18,10 @@ pub use integrity::{
 pub use scoring::{
     DEFAULT_HITS_PER_COMBO_STEP, DEFAULT_MAX_COMBO_MULTIPLIER, MIN_COMBO_MULTIPLIER, ScoreAward,
     ScoreState, ScoringConfig, brick_hit_base_points, format_score,
+};
+pub use state_machine::{
+    DEFAULT_GAME_OVER_RESTART_LOCKOUT_SECONDS, GamePhase, PhaseTransition, ResumePhase,
+    StateMachineConfig, StateMachineState, TransitionReason,
 };
 pub use timestep::{
     DEFAULT_MAX_FRAME_DT, DEFAULT_MAX_STEPS_PER_FRAME, FIXED_TIMESTEP_DT, FIXED_TIMESTEP_HZ,
@@ -40,17 +45,6 @@ pub const VIRTUAL_WIDTH: f32 = 1280.0;
 /// Canonical virtual canvas height (16:9 desktop aspect ratio).
 pub const VIRTUAL_HEIGHT: f32 = 720.0;
 
-/// High-level state machine phases for the game session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GamePhase {
-    Title,
-    Serving,
-    Playing,
-    Paused,
-    SectorClear,
-    GameOver,
-}
-
 /// Desktop-only player input snapshot (keyboard + mouse/pointer, no touch controls).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct InputState {
@@ -60,6 +54,8 @@ pub struct InputState {
     pub pointer_x: Option<f32>,
     pub launch_or_fire: bool,
     pub pause_pressed: bool,
+    pub restart_pressed: bool,
+    pub return_to_title_pressed: bool,
 }
 
 /// Default paddle width in virtual units.
@@ -260,6 +256,7 @@ pub struct LaserBolt {
 #[derive(Debug, Clone)]
 pub struct GameState {
     pub phase: GamePhase,
+    pub state_machine: StateMachineState,
     pub playfield: PlayfieldBounds,
     pub ball_physics: BallPhysicsConfig,
     pub catalog: SectorCatalog,
@@ -306,6 +303,7 @@ impl GameState {
 
         Self {
             phase: GamePhase::Title,
+            state_machine: StateMachineState::new(GamePhase::Title),
             playfield,
             ball_physics: BallPhysicsConfig::default(),
             catalog,
@@ -324,6 +322,108 @@ impl GameState {
             score: ScoreState::new(),
             integrity: INITIAL_INTEGRITY,
             max_integrity: DEFAULT_MAX_INTEGRITY,
+        }
+    }
+
+    /// Active phase remembered while paused (`Serving` or `Playing`), if any.
+    pub const fn paused_from(&self) -> Option<ResumePhase> {
+        self.state_machine.resume_phase()
+    }
+
+    /// Elapsed time (seconds) spent continuously in the current [`GamePhase`].
+    pub const fn phase_elapsed(&self) -> f32 {
+        self.state_machine.phase_elapsed()
+    }
+
+    /// Most recent structured transition recorded by the game state machine.
+    pub const fn last_transition(&self) -> Option<PhaseTransition> {
+        self.state_machine.last_transition()
+    }
+
+    /// Returns `true` when in [`GamePhase::GameOver`] and the brief lockout has elapsed
+    /// so `launch_or_fire` (Space / Enter / Click) triggers a restart.
+    pub fn can_restart_from_game_over_with_launch(&self) -> bool {
+        self.state_machine
+            .can_restart_from_game_over_with_launch(self.phase)
+    }
+
+    /// Transitions from [`GamePhase::Title`] into [`GamePhase::Serving`] to begin a session.
+    ///
+    /// Returns `false` if the game is not currently on the Title screen.
+    pub fn start_game(&mut self) -> bool {
+        self.state_machine.sync_external_phase(self.phase);
+        if self.phase != GamePhase::Title {
+            return false;
+        }
+        if self.integrity == 0 || self.balls.is_empty() {
+            self.reset_run_state();
+        }
+        self.paddle.velocity_x = 0.0;
+        self.transition_phase(GamePhase::Serving, TransitionReason::StartGame);
+        true
+    }
+
+    /// Pauses active gameplay (`Serving` or `Playing`), freezing simulation state and
+    /// remembering which active phase to restore on [`Self::resume`].
+    ///
+    /// Returns `false` if the current phase is not pausable (`Title`, `Paused`, `SectorClear`, `GameOver`).
+    pub fn pause(&mut self) -> bool {
+        self.state_machine.sync_external_phase(self.phase);
+        if !self.phase.is_pausable() {
+            return false;
+        }
+        self.paddle.velocity_x = 0.0;
+        self.transition_phase(GamePhase::Paused, TransitionReason::Pause);
+        true
+    }
+
+    /// Resumes from [`GamePhase::Paused`] back to the remembered active phase (`Serving` or `Playing`),
+    /// preserving all entity positions, ball velocities, brick damage, score, and module timers.
+    ///
+    /// Returns `false` if the game is not currently paused.
+    pub fn resume(&mut self) -> bool {
+        self.state_machine.sync_external_phase(self.phase);
+        if self.phase != GamePhase::Paused {
+            return false;
+        }
+        let has_free_ball = self.balls.iter().any(|b| !b.attached_to_paddle);
+        let target = self
+            .state_machine
+            .resolve_resume_phase(has_free_ball)
+            .into_phase();
+        self.transition_phase(target, TransitionReason::Resume);
+        true
+    }
+
+    /// Toggles between active gameplay (`Serving` / `Playing`) and [`GamePhase::Paused`].
+    ///
+    /// Returns `true` if the phase changed, or `false` in non-pausable phases.
+    pub fn toggle_pause(&mut self) -> bool {
+        if self.phase == GamePhase::Paused {
+            self.resume()
+        } else {
+            self.pause()
+        }
+    }
+
+    /// Performs a full run restart from any phase: reloads Sector 0 with undamaged bricks,
+    /// restores System Integrity to `max_integrity`, resets run score/combo/campaign counters
+    /// while preserving `high_score`, clears transient hazards/modules, centers the paddle with
+    /// a fresh serve ball, and enters [`GamePhase::Serving`].
+    pub fn restart_game(&mut self) {
+        self.state_machine.sync_external_phase(self.phase);
+        self.reset_run_state();
+        self.transition_phase(GamePhase::Serving, TransitionReason::RestartGame);
+    }
+
+    /// Resets the run cleanly (preserving `high_score`) and returns to [`GamePhase::Title`].
+    pub fn return_to_title(&mut self) {
+        self.state_machine.sync_external_phase(self.phase);
+        self.reset_run_state();
+        if self.phase != GamePhase::Title {
+            self.transition_phase(GamePhase::Title, TransitionReason::ReturnToTitle);
+        } else {
+            self.state_machine.sync_external_phase(GamePhase::Title);
         }
     }
 
@@ -375,7 +475,7 @@ impl GameState {
         match outcome {
             BallLossOutcome::ResetForServe { .. } => {
                 self.reset_playfield_entities();
-                self.phase = GamePhase::Serving;
+                self.transition_phase(GamePhase::Serving, TransitionReason::BallLostReset);
             }
             BallLossOutcome::GameOver => {
                 self.trigger_game_over();
@@ -443,7 +543,7 @@ impl GameState {
         if target.wrapped_cycle {
             self.campaign_cycle = self.campaign_cycle.saturating_add(1);
         }
-        self.phase = GamePhase::Serving;
+        self.transition_phase(GamePhase::Serving, TransitionReason::AdvanceNextSector);
         true
     }
 
@@ -465,20 +565,31 @@ impl GameState {
             return;
         }
 
+        self.state_machine.sync_external_phase(self.phase);
+        self.state_machine.tick_phase_elapsed(dt);
+
         match self.phase {
             GamePhase::Title => {
                 self.paddle.velocity_x = 0.0;
-                if input.launch_or_fire {
-                    self.phase = GamePhase::Serving;
+                if input.launch_or_fire || input.restart_pressed {
+                    self.start_game();
                 }
             }
             GamePhase::Serving => {
+                if input.pause_pressed {
+                    self.pause();
+                    return;
+                }
                 self.update_paddle_and_attached_balls(dt, input);
                 if input.launch_or_fire && self.launch_attached_balls() > 0 {
-                    self.phase = GamePhase::Playing;
+                    self.transition_phase(GamePhase::Playing, TransitionReason::LaunchBall);
                 }
             }
             GamePhase::Playing => {
+                if input.pause_pressed {
+                    self.pause();
+                    return;
+                }
                 self.active_modules.tick(dt);
                 self.update_paddle_and_attached_balls(dt, input);
                 if input.launch_or_fire {
@@ -489,8 +600,26 @@ impl GameState {
                     self.trigger_sector_clear();
                 }
             }
+            GamePhase::Paused => {
+                self.paddle.velocity_x = 0.0;
+                if input.pause_pressed {
+                    self.resume();
+                } else if input.restart_pressed {
+                    self.restart_game();
+                } else if input.return_to_title_pressed {
+                    self.return_to_title();
+                }
+            }
             GamePhase::SectorClear => {
                 self.paddle.velocity_x = 0.0;
+                if input.restart_pressed {
+                    self.restart_game();
+                    return;
+                }
+                if input.return_to_title_pressed {
+                    self.return_to_title();
+                    return;
+                }
                 let should_advance = if input.launch_or_fire {
                     true
                 } else if let Some(transition) = self.sector_clear.as_mut() {
@@ -502,8 +631,15 @@ impl GameState {
                     self.advance_to_next_sector();
                 }
             }
-            GamePhase::Paused | GamePhase::GameOver => {
+            GamePhase::GameOver => {
                 self.paddle.velocity_x = 0.0;
+                if input.restart_pressed {
+                    self.restart_game();
+                } else if input.return_to_title_pressed || input.pause_pressed {
+                    self.return_to_title();
+                } else if input.launch_or_fire && self.can_restart_from_game_over_with_launch() {
+                    self.restart_game();
+                }
             }
         }
     }
@@ -565,6 +701,28 @@ impl GameState {
         }
     }
 
+    fn reset_run_state(&mut self) {
+        self.campaign_cycle = 1;
+        self.sectors_cleared = 0;
+        self.sector_clear = None;
+        self.reset_integrity();
+        self.score.reset_for_new_run();
+        if !self.load_sector(0) {
+            let sector = SectorDefinition::initial_placeholder();
+            self.sector_index = 0;
+            self.bricks = sector.bricks.clone();
+            self.sector = sector;
+            self.sector_clear = None;
+            self.reset_playfield_entities();
+        }
+    }
+
+    fn transition_phase(&mut self, to: GamePhase, reason: TransitionReason) {
+        let from = self.phase;
+        self.phase = to;
+        self.state_machine.record_transition(from, to, reason);
+    }
+
     fn reset_playfield_entities(&mut self) {
         self.paddle = Paddle::centered_in(&self.playfield);
         self.balls = vec![Ball::resting_on(&self.paddle)];
@@ -583,7 +741,7 @@ impl GameState {
             .set_width_clamped(self.paddle.base_width, &self.playfield);
         self.paddle.velocity_x = 0.0;
         self.sector_clear = None;
-        self.phase = GamePhase::GameOver;
+        self.transition_phase(GamePhase::GameOver, TransitionReason::IntegrityDepleted);
     }
 
     fn trigger_sector_clear(&mut self) {
@@ -599,7 +757,7 @@ impl GameState {
             next_sector,
             &self.progression,
         ));
-        self.phase = GamePhase::SectorClear;
+        self.transition_phase(GamePhase::SectorClear, TransitionReason::SectorCleared);
     }
 }
 

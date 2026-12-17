@@ -101,8 +101,11 @@ fn read_desktop_input(
         move_right: is_key_down(KeyCode::Right) || is_key_down(KeyCode::D),
         pointer_x,
         launch_or_fire: is_key_pressed(KeyCode::Space)
+            || is_key_pressed(KeyCode::Enter)
             || is_mouse_button_pressed(MouseButton::Left),
         pause_pressed: is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::P),
+        restart_pressed: is_key_pressed(KeyCode::R),
+        return_to_title_pressed: is_key_pressed(KeyCode::Backspace),
     }
 }
 
