@@ -45,7 +45,13 @@ mod tests {
         resolve_ball_brick_collision, resolve_ball_paddle_collision, step_ball,
         step_ball_with_bricks,
     };
-    use crate::powerups::{FallingPowerUp, PowerUpKind};
+    use crate::powerups::{
+        CollectedPowerUp, DEFAULT_DROP_RNG_SEED, DEFAULT_MAX_CONCURRENT_POWERUPS,
+        DEFAULT_POWERUP_FALL_SPEED, DEFAULT_POWERUP_HEIGHT, DEFAULT_POWERUP_MAX_FALL_SPEED,
+        DEFAULT_POWERUP_WIDTH, DropRng, FallingPowerUp, PowerUpDropConfig, PowerUpDropWeights,
+        PowerUpKind, PowerUpStepOutcome, spawn_powerup_at, step_falling_powerup,
+        step_falling_powerups, try_spawn_powerup_from_brick,
+    };
     use crate::render::create_virtual_camera;
 
     #[test]
@@ -3609,5 +3615,573 @@ mod tests {
             TransitionReason::ReturnToTitle
         );
         assert!(state.state_machine.transition_count() >= 15);
+    }
+
+    #[test]
+    fn drop_rng_and_weighted_selection_are_deterministic_and_respect_weights() {
+        // Identical seeds yield identical streams; seed 0 is safely non-degenerate.
+        let mut rng_a = DropRng::new(DEFAULT_DROP_RNG_SEED);
+        let mut rng_b = DropRng::new(DEFAULT_DROP_RNG_SEED);
+        let mut rng_zero = DropRng::new(0);
+        for _ in 0..64 {
+            let a = rng_a.next_u64();
+            let b = rng_b.next_u64();
+            assert_eq!(a, b);
+            assert_eq!(a, rng_zero.next_u64());
+        }
+
+        let mut rng_bounds = DropRng::new(0x1234_5678_9ABC_DEF0);
+        for _ in 0..500 {
+            let f = rng_bounds.next_f32();
+            assert!((0.0..1.0).contains(&f), "next_f32 must lie in [0.0, 1.0)");
+            assert!(rng_bounds.next_u32_below(7) < 7);
+        }
+        assert_eq!(rng_bounds.next_u32_below(0), 0);
+        assert_eq!(rng_bounds.next_u32_below(1), 0);
+
+        // Exact roll boundary mapping on default weights (28 + 24 + 20 + 20 + 8 = 100).
+        let weights = PowerUpDropWeights::default();
+        assert_eq!(weights.total_weight(), 100);
+        assert_eq!(weights.select_with_roll(0), Some(PowerUpKind::OversizedBeam));
+        assert_eq!(weights.select_with_roll(27), Some(PowerUpKind::OversizedBeam));
+        assert_eq!(weights.select_with_roll(28), Some(PowerUpKind::LaserExt));
+        assert_eq!(weights.select_with_roll(51), Some(PowerUpKind::LaserExt));
+        assert_eq!(weights.select_with_roll(52), Some(PowerUpKind::MultiBall));
+        assert_eq!(weights.select_with_roll(71), Some(PowerUpKind::MultiBall));
+        assert_eq!(weights.select_with_roll(72), Some(PowerUpKind::BonusScore));
+        assert_eq!(weights.select_with_roll(91), Some(PowerUpKind::BonusScore));
+        assert_eq!(weights.select_with_roll(92), Some(PowerUpKind::IntegrityRepair));
+        assert_eq!(weights.select_with_roll(99), Some(PowerUpKind::IntegrityRepair));
+        assert_eq!(weights.select_with_roll(100), None);
+
+        // Zero weights safely return None.
+        let empty = PowerUpDropWeights {
+            oversized_beam: 0,
+            laser_ext: 0,
+            multi_ball: 0,
+            bonus_score: 0,
+            integrity_repair: 0,
+        };
+        assert_eq!(empty.select(&mut rng_bounds), None);
+
+        // Empirical distribution hits every standard arcade power-up proportional to weights.
+        let mut counts = [0u32; 5];
+        let mut sample_rng = DropRng::new(0xCAFE_BABE_1337);
+        for _ in 0..5_000 {
+            let kind = weights.select(&mut sample_rng).expect("non-empty weights");
+            let idx = PowerUpKind::ALL
+                .iter()
+                .position(|&k| k == kind)
+                .expect("standard kind");
+            counts[idx] += 1;
+        }
+        for (idx, &kind) in PowerUpKind::ALL.iter().enumerate() {
+            assert!(counts[idx] > 200, "{kind:?} should appear reliably in 5000 draws");
+            assert!(!kind.name().is_empty());
+            assert!(!kind.short_code().is_empty());
+        }
+        assert!(
+            counts[0] > counts[4],
+            "OversizedBeam (28%) should outnumber IntegrityRepair (8%)"
+        );
+    }
+
+    #[test]
+    fn powerup_drop_spawning_respects_brick_drop_rates_caps_and_playfield_clamping() {
+        let pf = PlayfieldBounds::default_virtual();
+        let center_brick = Rect::new(500.0, 220.0, 72.0, 24.0);
+
+        // Indestructible SteelGrate never spawns drops even with huge drop_chance_scale.
+        let forced = PowerUpDropConfig {
+            drop_chance_scale: 100.0,
+            ..PowerUpDropConfig::default()
+        };
+        let mut rng = DropRng::new(42);
+        assert_eq!(forced.effective_drop_chance(BrickKind::SteelGrate), 0.0);
+        for _ in 0..20 {
+            assert_eq!(
+                try_spawn_powerup_from_brick(
+                    BrickKind::SteelGrate,
+                    center_brick,
+                    &pf,
+                    0,
+                    &forced,
+                    &mut rng,
+                ),
+                None
+            );
+        }
+
+        // Destructible bricks with forced drop chance always spawn centered with default velocity/size.
+        let spawned = try_spawn_powerup_from_brick(
+            BrickKind::Terracotta,
+            center_brick,
+            &pf,
+            0,
+            &forced,
+            &mut rng,
+        )
+        .expect("forced drop should spawn");
+        assert!((spawned.position.x - center_brick.center().x).abs() < 1e-4);
+        assert!((spawned.position.y - center_brick.center().y).abs() < 1e-4);
+        assert!((spawned.velocity.x).abs() < 1e-5);
+        assert!((spawned.velocity.y - DEFAULT_POWERUP_FALL_SPEED).abs() < 1e-4);
+        assert!((spawned.size.x - DEFAULT_POWERUP_WIDTH).abs() < 1e-4);
+        assert!((spawned.size.y - DEFAULT_POWERUP_HEIGHT).abs() < 1e-4);
+
+        // Concurrent drop cap and zero scale disable spawning cleanly.
+        assert_eq!(
+            try_spawn_powerup_from_brick(
+                BrickKind::RivetedMetal,
+                center_brick,
+                &pf,
+                DEFAULT_MAX_CONCURRENT_POWERUPS,
+                &forced,
+                &mut rng,
+            ),
+            None
+        );
+        let disabled = PowerUpDropConfig {
+            drop_chance_scale: 0.0,
+            ..PowerUpDropConfig::default()
+        };
+        assert_eq!(
+            try_spawn_powerup_from_brick(
+                BrickKind::RivetedMetal,
+                center_brick,
+                &pf,
+                0,
+                &disabled,
+                &mut rng,
+            ),
+            None
+        );
+
+        // Edge-brick spawns clamp strictly inside left, right, and top playfield walls.
+        let left_edge_pickup = spawn_powerup_at(
+            PowerUpKind::OversizedBeam,
+            Vec2::new(pf.left() - 20.0, pf.top() - 10.0),
+            &pf,
+            &forced,
+        );
+        let lb = left_edge_pickup.bounds();
+        assert!(lb.left() >= pf.left() - 1e-4);
+        assert!(lb.top() >= pf.top() - 1e-4);
+
+        let right_edge_pickup = spawn_powerup_at(
+            PowerUpKind::LaserExt,
+            Vec2::new(pf.right() + 50.0, 200.0),
+            &pf,
+            &forced,
+        );
+        assert!(right_edge_pickup.bounds().right() <= pf.right() + 1e-4);
+
+        // Empirical drop rates preserve Terracotta (12%) < ReinforcedStone (22%) < RivetedMetal (35%).
+        let default_cfg = PowerUpDropConfig::default();
+        let mut rate_rng = DropRng::new(98765);
+        let sample_count = 3_000;
+        let mut terra_drops = 0u32;
+        let mut stone_drops = 0u32;
+        let mut metal_drops = 0u32;
+        for _ in 0..sample_count {
+            if try_spawn_powerup_from_brick(
+                BrickKind::Terracotta,
+                center_brick,
+                &pf,
+                0,
+                &default_cfg,
+                &mut rate_rng,
+            )
+            .is_some()
+            {
+                terra_drops += 1;
+            }
+            if try_spawn_powerup_from_brick(
+                BrickKind::ReinforcedStone,
+                center_brick,
+                &pf,
+                0,
+                &default_cfg,
+                &mut rate_rng,
+            )
+            .is_some()
+            {
+                stone_drops += 1;
+            }
+            if try_spawn_powerup_from_brick(
+                BrickKind::RivetedMetal,
+                center_brick,
+                &pf,
+                0,
+                &default_cfg,
+                &mut rate_rng,
+            )
+            .is_some()
+            {
+                metal_drops += 1;
+            }
+        }
+        assert!(terra_drops > 200 && terra_drops < 550);
+        assert!(stone_drops > terra_drops);
+        assert!(metal_drops > stone_drops);
+
+        // Config sanitization guards against NaN and non-positive dimensions/speeds.
+        let bad = PowerUpDropConfig {
+            drop_chance_scale: f32::NAN,
+            max_concurrent_drops: 4,
+            fall_speed: -10.0,
+            gravity: f32::INFINITY,
+            max_fall_speed: 0.0,
+            pickup_size: Vec2::new(0.0, f32::NAN),
+            weights: PowerUpDropWeights::default(),
+        }
+        .sanitized();
+        assert_eq!(bad.drop_chance_scale, 0.0);
+        assert!((bad.fall_speed - DEFAULT_POWERUP_FALL_SPEED).abs() < 1e-4);
+        assert_eq!(bad.gravity, 0.0);
+        assert!((bad.max_fall_speed - DEFAULT_POWERUP_MAX_FALL_SPEED).abs() < 1e-4);
+        assert!((bad.pickup_size.x - DEFAULT_POWERUP_WIDTH).abs() < 1e-4);
+        assert!((bad.pickup_size.y - DEFAULT_POWERUP_HEIGHT).abs() < 1e-4);
+    }
+
+    #[test]
+    fn falling_powerup_motion_gravity_wall_containment_and_miss_zone_despawn() {
+        let pf = PlayfieldBounds::default_virtual();
+        let paddle_far_left = Rect::new(pf.left(), pf.bottom() - 48.0, 80.0, 22.0);
+        let steady_cfg = PowerUpDropConfig::default();
+
+        // 1. Steady downward arcade descent (gravity = 0.0).
+        let mut pickup = spawn_powerup_at(
+            PowerUpKind::MultiBall,
+            Vec2::new(pf.area.center().x, 220.0),
+            &pf,
+            &steady_cfg,
+        );
+        let outcome = step_falling_powerup(&mut pickup, 0.5, &pf, &paddle_far_left, &steady_cfg);
+        assert_eq!(outcome, PowerUpStepOutcome::Falling);
+        assert!((pickup.position.y - (220.0 + DEFAULT_POWERUP_FALL_SPEED * 0.5)).abs() < 1e-3);
+        assert!((pickup.velocity.y - DEFAULT_POWERUP_FALL_SPEED).abs() < 1e-4);
+
+        // Non-positive and NaN dt are safe no-ops.
+        let frozen_pos = pickup.position;
+        assert_eq!(
+            step_falling_powerup(&mut pickup, 0.0, &pf, &paddle_far_left, &steady_cfg),
+            PowerUpStepOutcome::Falling
+        );
+        assert_eq!(
+            step_falling_powerup(&mut pickup, f32::NAN, &pf, &paddle_far_left, &steady_cfg),
+            PowerUpStepOutcome::Falling
+        );
+        assert_eq!(pickup.position, frozen_pos);
+
+        // 2. Gravity accelerates fall speed up to max_fall_speed terminal velocity.
+        let gravity_cfg = PowerUpDropConfig {
+            fall_speed: 100.0,
+            gravity: 400.0,
+            max_fall_speed: 220.0,
+            ..PowerUpDropConfig::default()
+        };
+        let mut accel_pickup = spawn_powerup_at(
+            PowerUpKind::BonusScore,
+            Vec2::new(pf.area.center().x, 200.0),
+            &pf,
+            &gravity_cfg,
+        );
+        step_falling_powerup(&mut accel_pickup, 0.25, &pf, &paddle_far_left, &gravity_cfg);
+        assert!((accel_pickup.velocity.y - 200.0).abs() < 1e-3);
+        step_falling_powerup(&mut accel_pickup, 0.25, &pf, &paddle_far_left, &gravity_cfg);
+        assert!(
+            (accel_pickup.velocity.y - 220.0).abs() < 1e-3,
+            "gravity must clamp at max_fall_speed"
+        );
+
+        // 3. Horizontal drift stays contained within left/right walls and upward pop clamps at top.
+        let mut drifting = FallingPowerUp::new(
+            PowerUpKind::OversizedBeam,
+            Vec2::new(pf.left() + 18.0, pf.top() + 18.0),
+            Vec2::new(-120.0, -80.0),
+            Vec2::new(28.0, 28.0),
+        );
+        let drift_outcome =
+            step_falling_powerup(&mut drifting, 0.2, &pf, &paddle_far_left, &steady_cfg);
+        assert_eq!(drift_outcome, PowerUpStepOutcome::Falling);
+        assert!(drifting.bounds().left() >= pf.left() - 1e-4);
+        assert!(drifting.bounds().top() >= pf.top() - 1e-4);
+        assert!(drifting.velocity.x > 0.0, "left wall bounce should reflect vx inward");
+        assert!(drifting.velocity.y > 0.0, "top wall clamp should reflect vy downward");
+
+        // 4. Falling completely past the bottom miss line despawns as Missed.
+        let mut falling_out = spawn_powerup_at(
+            PowerUpKind::IntegrityRepair,
+            Vec2::new(pf.right() - 40.0, pf.miss_line_y() - 5.0),
+            &pf,
+            &steady_cfg,
+        );
+        let mut missed = false;
+        for _ in 0..30 {
+            if step_falling_powerup(
+                &mut falling_out,
+                FIXED_TIMESTEP_DT,
+                &pf,
+                &paddle_far_left,
+                &steady_cfg,
+            ) == PowerUpStepOutcome::Missed
+            {
+                missed = true;
+                break;
+            }
+        }
+        assert!(missed, "pickup dropping past miss line must despawn as Missed");
+        assert!(pf.is_rect_in_miss_zone(&falling_out.bounds()));
+
+        // 5. Degenerate non-finite pickup safely despawns as Missed.
+        let mut corrupt = FallingPowerUp::new(
+            PowerUpKind::LaserExt,
+            Vec2::new(f32::NAN, 300.0),
+            Vec2::new(0.0, 150.0),
+            Vec2::new(28.0, 28.0),
+        );
+        assert_eq!(
+            step_falling_powerup(&mut corrupt, FIXED_TIMESTEP_DT, &pf, &paddle_far_left, &steady_cfg),
+            PowerUpStepOutcome::Missed
+        );
+    }
+
+    #[test]
+    fn falling_powerup_paddle_collection_handles_direct_edge_and_swept_high_speed_hits() {
+        let pf = PlayfieldBounds::default_virtual();
+        let paddle = Paddle::centered_in(&pf);
+        let cfg = PowerUpDropConfig::default();
+
+        // 1. Direct descent onto paddle center collects cleanly.
+        let mut direct = spawn_powerup_at(
+            PowerUpKind::OversizedBeam,
+            Vec2::new(paddle.center_x(), paddle.bounds.top() - 20.0),
+            &pf,
+            &cfg,
+        );
+        let direct_outcome =
+            step_falling_powerup(&mut direct, 0.1, &pf, &paddle.bounds, &cfg);
+        assert!(matches!(
+            direct_outcome,
+            PowerUpStepOutcome::Collected(CollectedPowerUp {
+                kind: PowerUpKind::OversizedBeam,
+                ..
+            })
+        ));
+
+        // 2. Right-edge graze still registers collection.
+        let mut edge = spawn_powerup_at(
+            PowerUpKind::LaserExt,
+            Vec2::new(paddle.bounds.right() + 10.0, paddle.bounds.top() - 16.0),
+            &pf,
+            &cfg,
+        );
+        let edge_outcome = step_falling_powerup(&mut edge, 0.05, &pf, &paddle.bounds, &cfg);
+        assert!(matches!(
+            edge_outcome,
+            PowerUpStepOutcome::Collected(CollectedPowerUp {
+                kind: PowerUpKind::LaserExt,
+                ..
+            })
+        ));
+
+        // 3. Swept AABB check catches a very fast pickup that would otherwise tunnel through paddle.
+        let mut fast_drop = FallingPowerUp::new(
+            PowerUpKind::MultiBall,
+            Vec2::new(paddle.center_x(), paddle.bounds.top() - 40.0),
+            Vec2::new(0.0, 1200.0),
+            Vec2::new(24.0, 24.0),
+        );
+        let swept_outcome =
+            step_falling_powerup(&mut fast_drop, 0.15, &pf, &paddle.bounds, &cfg);
+        assert!(
+            matches!(
+                swept_outcome,
+                PowerUpStepOutcome::Collected(CollectedPowerUp {
+                    kind: PowerUpKind::MultiBall,
+                    ..
+                })
+            ),
+            "high-speed drop crossing paddle in one step must be collected without tunneling"
+        );
+
+        // 4. Batch step separates collected, missed, and surviving airborne pickups in order.
+        let mut batch = vec![
+            spawn_powerup_at(
+                PowerUpKind::BonusScore,
+                Vec2::new(paddle.center_x(), paddle.bounds.top() - 18.0),
+                &pf,
+                &cfg,
+            ),
+            spawn_powerup_at(
+                PowerUpKind::OversizedBeam,
+                Vec2::new(pf.area.center().x, 260.0),
+                &pf,
+                &cfg,
+            ),
+            spawn_powerup_at(
+                PowerUpKind::IntegrityRepair,
+                Vec2::new(pf.left() + 30.0, pf.miss_line_y() + 10.0),
+                &pf,
+                &cfg,
+            ),
+            spawn_powerup_at(
+                PowerUpKind::LaserExt,
+                Vec2::new(pf.area.center().x + 80.0, 300.0),
+                &pf,
+                &cfg,
+            ),
+        ];
+
+        let events = step_falling_powerups(&mut batch, 0.1, &pf, &paddle.bounds, &cfg);
+        assert_eq!(events.collected.len(), 1);
+        assert_eq!(events.collected[0].kind, PowerUpKind::BonusScore);
+        assert_eq!(events.missed, vec![PowerUpKind::IntegrityRepair]);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].kind, PowerUpKind::OversizedBeam);
+        assert_eq!(batch[1].kind, PowerUpKind::LaserExt);
+    }
+
+    #[test]
+    fn game_state_spawns_powerups_only_on_brick_destruction_falls_and_collects_with_paddle() {
+        let mut state = GameState::new();
+        state.phase = GamePhase::Playing;
+        state.powerup_drops = PowerUpDropConfig {
+            drop_chance_scale: 100.0,
+            ..PowerUpDropConfig::default()
+        };
+        state.seed_powerup_rng(2026);
+
+        let stone_rect = Rect::new(520.0, 240.0, 72.0, 24.0);
+        let grate_rect = Rect::new(320.0, 240.0, 72.0, 24.0);
+        let keep_alive_rect = Rect::new(820.0, 240.0, 72.0, 24.0);
+        state.bricks = vec![
+            Brick::new(BrickKind::ReinforcedStone, stone_rect), // 2 HP
+            Brick::new(BrickKind::SteelGrate, grate_rect),      // indestructible
+            Brick::new(BrickKind::Terracotta, keep_alive_rect), // prevents immediate sector clear
+        ];
+
+        // 1. Deflecting off SteelGrate never spawns a power-up.
+        state.balls = vec![Ball::free(
+            Vec2::new(grate_rect.center().x, grate_rect.bottom() + DEFAULT_BALL_RADIUS + 4.0),
+            Vec2::new(0.0, -DEFAULT_BALL_SPEED),
+        )];
+        for _ in 0..5 {
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        }
+        assert!(state.falling_powerups.is_empty());
+        assert_eq!(state.powerups_spawned, 0);
+
+        // 2. First (non-lethal) hit on 2-HP ReinforcedStone cracks it without spawning a drop.
+        state.balls = vec![Ball::free(
+            Vec2::new(stone_rect.center().x, stone_rect.bottom() + DEFAULT_BALL_RADIUS + 4.0),
+            Vec2::new(0.0, -DEFAULT_BALL_SPEED),
+        )];
+        for _ in 0..4 {
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            if state.bricks[0].hp == 1 {
+                break;
+            }
+        }
+        assert_eq!(state.bricks[0].hp, 1);
+        assert!(
+            state.falling_powerups.is_empty(),
+            "non-lethal brick crack must not spawn a power-up"
+        );
+        assert_eq!(state.powerups_spawned, 0);
+
+        // 3. Second (lethal) hit destroys ReinforcedStone and spawns a FallingPowerUp at its center.
+        state.balls = vec![Ball::free(
+            Vec2::new(stone_rect.center().x, stone_rect.bottom() + DEFAULT_BALL_RADIUS + 4.0),
+            Vec2::new(0.0, -DEFAULT_BALL_SPEED),
+        )];
+        for _ in 0..4 {
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            if !state.bricks[0].is_alive() {
+                break;
+            }
+        }
+        assert!(!state.bricks[0].is_alive());
+        assert_eq!(state.falling_powerups.len(), 1);
+        assert_eq!(state.powerups_spawned, 1);
+        let spawned = state.falling_powerups[0];
+        assert!((spawned.position.x - stone_rect.center().x).abs() < 1e-3);
+        assert!((spawned.position.y - stone_rect.center().y).abs() < 1e-3);
+        let expected_kind = spawned.kind;
+
+        // 4. Pausing freezes falling power-ups in place; resuming continues descent cleanly.
+        assert!(state.pause());
+        let paused_y = state.falling_powerups[0].position.y;
+        state.update(0.5, &InputState::default());
+        assert!((state.falling_powerups[0].position.y - paused_y).abs() < 1e-5);
+        assert!(state.resume());
+
+        // Keep ball safely hovering upward out of the miss zone while steering paddle under drop.
+        let mut collected = false;
+        for _ in 0..240 {
+            state.balls = vec![Ball::free(
+                Vec2::new(state.playfield.left() + 40.0, 320.0),
+                Vec2::new(0.0, -260.0),
+            )];
+            state.update(
+                FIXED_TIMESTEP_DT,
+                &InputState {
+                    pointer_x: Some(stone_rect.center().x),
+                    ..InputState::default()
+                },
+            );
+            if !state.last_powerup_events.collected.is_empty() {
+                collected = true;
+                break;
+            }
+        }
+        assert!(collected, "falling power-up should descend and be collected by paddle");
+        assert!(state.falling_powerups.is_empty());
+        assert_eq!(state.powerups_collected, 1);
+        assert_eq!(state.last_powerup_events.collected.len(), 1);
+        assert_eq!(state.last_powerup_events.collected[0].kind, expected_kind);
+
+        // Per-step events clear on the following tick.
+        state.balls = vec![Ball::free(
+            Vec2::new(state.playfield.left() + 40.0, 320.0),
+            Vec2::new(0.0, -260.0),
+        )];
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert!(state.last_powerup_events.is_empty());
+
+        // 5. Missed pickup drops past bottom miss line and increments powerups_missed.
+        state.paddle.set_center_x_clamped(state.playfield.left() + 80.0, &state.playfield);
+        state.spawn_powerup(
+            PowerUpKind::BonusScore,
+            Vec2::new(state.playfield.right() - 40.0, state.playfield.miss_line_y() - 20.0),
+        );
+        assert_eq!(state.powerups_spawned, 2);
+
+        let mut missed = false;
+        for _ in 0..40 {
+            state.balls = vec![Ball::free(
+                Vec2::new(state.playfield.left() + 40.0, 320.0),
+                Vec2::new(0.0, -260.0),
+            )];
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            if !state.last_powerup_events.missed.is_empty() {
+                missed = true;
+                break;
+            }
+        }
+        assert!(missed, "uncaught power-up should despawn in bottom miss zone");
+        assert!(state.falling_powerups.is_empty());
+        assert_eq!(state.powerups_missed, 1);
+        assert_eq!(state.last_powerup_events.missed, vec![PowerUpKind::BonusScore]);
+
+        // 6. Restarting clears active pickups, events, and run power-up counters.
+        state.spawn_powerup(PowerUpKind::LaserExt, Vec2::new(500.0, 260.0));
+        state.restart_game();
+        assert!(state.falling_powerups.is_empty());
+        assert!(state.last_powerup_events.is_empty());
+        assert_eq!(state.powerups_spawned, 0);
+        assert_eq!(state.powerups_collected, 0);
+        assert_eq!(state.powerups_missed, 0);
     }
 }

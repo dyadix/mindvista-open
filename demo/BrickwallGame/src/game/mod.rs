@@ -38,7 +38,10 @@ use crate::physics::{
     DEFAULT_BALL_RADIUS, PlayfieldBounds, Rect, Vec2, compute_serve_velocity,
     step_ball_with_bricks,
 };
-use crate::powerups::{ActiveModules, FallingPowerUp};
+use crate::powerups::{
+    ActiveModules, CollectedPowerUp, DropRng, FallingPowerUp, PowerUpDropConfig, PowerUpKind,
+    PowerUpStepEvents, spawn_powerup_at, step_falling_powerups, try_spawn_powerup_from_brick,
+};
 
 /// Canonical virtual canvas width (16:9 desktop aspect ratio).
 pub const VIRTUAL_WIDTH: f32 = 1280.0;
@@ -272,6 +275,12 @@ pub struct GameState {
     pub lasers: Vec<LaserBolt>,
     pub falling_powerups: Vec<FallingPowerUp>,
     pub active_modules: ActiveModules,
+    pub powerup_drops: PowerUpDropConfig,
+    pub powerup_rng: DropRng,
+    pub last_powerup_events: PowerUpStepEvents,
+    pub powerups_spawned: u32,
+    pub powerups_collected: u32,
+    pub powerups_missed: u32,
     pub score: ScoreState,
     pub integrity: u8,
     pub max_integrity: u8,
@@ -319,6 +328,12 @@ impl GameState {
             lasers: Vec::new(),
             falling_powerups: Vec::new(),
             active_modules: ActiveModules::default(),
+            powerup_drops: PowerUpDropConfig::default(),
+            powerup_rng: DropRng::default(),
+            last_powerup_events: PowerUpStepEvents::default(),
+            powerups_spawned: 0,
+            powerups_collected: 0,
+            powerups_missed: 0,
             score: ScoreState::new(),
             integrity: INITIAL_INTEGRITY,
             max_integrity: DEFAULT_MAX_INTEGRITY,
@@ -559,6 +574,36 @@ impl GameState {
         launched
     }
 
+    /// Re-seeds the deterministic power-up drop RNG (used for varied desktop sessions or tests).
+    pub fn seed_powerup_rng(&mut self, seed: u64) {
+        self.powerup_rng = DropRng::new(seed);
+    }
+
+    /// Spawns a specific falling power-up at `position` (clamped inside the playfield walls).
+    pub fn spawn_powerup(&mut self, kind: PowerUpKind, position: Vec2) -> FallingPowerUp {
+        let pickup = spawn_powerup_at(kind, position, &self.playfield, &self.powerup_drops);
+        self.falling_powerups.push(pickup);
+        self.powerups_spawned = self.powerups_spawned.saturating_add(1);
+        pickup
+    }
+
+    /// Evaluates the power-up drop table for a destroyed brick at `brick_index` and spawns
+    /// a [`FallingPowerUp`] into the playfield when the roll succeeds.
+    pub fn try_spawn_powerup_for_brick(&mut self, brick_index: usize) -> Option<FallingPowerUp> {
+        let brick = self.bricks.get(brick_index).copied()?;
+        let pickup = try_spawn_powerup_from_brick(
+            brick.kind,
+            brick.bounds,
+            &self.playfield,
+            self.falling_powerups.len(),
+            &self.powerup_drops,
+            &mut self.powerup_rng,
+        )?;
+        self.falling_powerups.push(pickup);
+        self.powerups_spawned = self.powerups_spawned.saturating_add(1);
+        Some(pickup)
+    }
+
     /// Advances the simulation by one fixed step.
     pub fn update(&mut self, dt: f32, input: &InputState) {
         if !dt.is_finite() || dt <= 0.0 {
@@ -567,6 +612,7 @@ impl GameState {
 
         self.state_machine.sync_external_phase(self.phase);
         self.state_machine.tick_phase_elapsed(dt);
+        self.last_powerup_events.clear();
 
         match self.phase {
             GamePhase::Title => {
@@ -595,6 +641,7 @@ impl GameState {
                 if input.launch_or_fire {
                     self.launch_attached_balls();
                 }
+                self.update_falling_powerups(dt);
                 self.update_free_balls(dt);
                 if self.phase == GamePhase::Playing && self.sector_progress().is_cleared() {
                     self.trigger_sector_clear();
@@ -653,6 +700,32 @@ impl GameState {
         }
     }
 
+    fn update_falling_powerups(&mut self, dt: f32) {
+        let events = step_falling_powerups(
+            &mut self.falling_powerups,
+            dt,
+            &self.playfield,
+            &self.paddle.bounds,
+            &self.powerup_drops,
+        );
+        self.powerups_collected = self
+            .powerups_collected
+            .saturating_add(events.collected.len() as u32);
+        self.powerups_missed = self
+            .powerups_missed
+            .saturating_add(events.missed.len() as u32);
+        for collected in &events.collected {
+            self.on_powerup_collected(*collected);
+        }
+        self.last_powerup_events = events;
+    }
+
+    /// Dispatch hook invoked whenever the paddle collects a falling power-up.
+    ///
+    /// Timed and instant module gameplay effects (wider paddle, laser blasters, multi-ball,
+    /// bonus score/multiplier, integrity repair) attach here in the dedicated module-effects task.
+    fn on_powerup_collected(&mut self, _collected: CollectedPowerUp) {}
+
     fn update_free_balls(&mut self, dt: f32) {
         let mut missed_indices = Vec::new();
         for (idx, ball) in self.balls.iter_mut().enumerate() {
@@ -675,8 +748,21 @@ impl GameState {
                         brick_index,
                         destroyed,
                     } => {
-                        if let Some(brick) = self.bricks.get(brick_index) {
+                        if let Some(brick) = self.bricks.get(brick_index).copied() {
                             self.score.record_brick_hit(brick.kind, destroyed);
+                            if destroyed
+                                && let Some(pickup) = try_spawn_powerup_from_brick(
+                                    brick.kind,
+                                    brick.bounds,
+                                    &self.playfield,
+                                    self.falling_powerups.len(),
+                                    &self.powerup_drops,
+                                    &mut self.powerup_rng,
+                                )
+                            {
+                                self.falling_powerups.push(pickup);
+                                self.powerups_spawned = self.powerups_spawned.saturating_add(1);
+                            }
                         }
                     }
                 }
@@ -705,6 +791,10 @@ impl GameState {
         self.campaign_cycle = 1;
         self.sectors_cleared = 0;
         self.sector_clear = None;
+        self.powerups_spawned = 0;
+        self.powerups_collected = 0;
+        self.powerups_missed = 0;
+        self.last_powerup_events.clear();
         self.reset_integrity();
         self.score.reset_for_new_run();
         if !self.load_sector(0) {
@@ -728,6 +818,7 @@ impl GameState {
         self.balls = vec![Ball::resting_on(&self.paddle)];
         self.lasers.clear();
         self.falling_powerups.clear();
+        self.last_powerup_events.clear();
         self.active_modules.clear();
         self.score.reset_combo();
     }
@@ -736,6 +827,7 @@ impl GameState {
         self.balls.clear();
         self.lasers.clear();
         self.falling_powerups.clear();
+        self.last_powerup_events.clear();
         self.active_modules.clear();
         self.paddle
             .set_width_clamped(self.paddle.base_width, &self.playfield);

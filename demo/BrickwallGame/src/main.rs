@@ -6,6 +6,7 @@ use brickwall_game::game::{
     VIRTUAL_WIDTH, VirtualViewport,
 };
 use brickwall_game::physics::Vec2 as SimVec2;
+use brickwall_game::powerups::DEFAULT_DROP_RNG_SEED;
 use brickwall_game::render;
 
 const SMOKE_FRAMES_ENV: &str = "BRICKWALL_SMOKE_FRAMES";
@@ -89,6 +90,13 @@ fn parse_smoke_frames(raw: Option<&str>) -> Option<u32> {
         .filter(|&frames| frames > 0)
 }
 
+fn session_drop_rng_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_nanos() as u64) ^ d.as_secs().rotate_left(32))
+        .unwrap_or(DEFAULT_DROP_RNG_SEED)
+}
+
 fn read_desktop_input(
     viewport: &VirtualViewport,
     pointer_tracker: &mut DesktopPointerTracker,
@@ -119,6 +127,7 @@ async fn main() {
 
     let high_score_store = HighScoreStore::default_desktop();
     let mut state = GameState::with_high_score(high_score_store.load_or_default());
+    state.seed_powerup_rng(session_drop_rng_seed());
     let mut timestep = FixedTimestep::default();
     let mut input_latch = InputLatch::default();
     let mut pointer_tracker = DesktopPointerTracker::default();

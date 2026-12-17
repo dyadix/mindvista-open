@@ -6,6 +6,7 @@ use macroquad::prelude::*;
 
 use crate::game::{GamePhase, GameState, ResumePhase, VirtualViewport, format_score};
 use crate::levels::{Brick, BrickSurfaceDetail, Rgba};
+use crate::powerups::FallingPowerUp;
 
 const LETTERBOX_COLOR: Color = Color::new(0.02, 0.02, 0.03, 1.0);
 const BG_COLOR: Color = Color::new(0.08, 0.09, 0.11, 1.0);
@@ -18,7 +19,6 @@ const PADDLE_COLOR: Color = Color::new(0.82, 0.85, 0.90, 1.0);
 const PADDLE_CORE_ACCENT: Color = Color::new(0.98, 0.68, 0.25, 1.0);
 const BALL_COLOR: Color = Color::new(0.95, 0.95, 0.97, 1.0);
 const LASER_COLOR: Color = Color::new(1.0, 0.45, 0.25, 1.0);
-const PICKUP_COLOR: Color = Color::new(0.98, 0.72, 0.26, 1.0);
 
 /// Builds a Macroquad `Camera2D` projecting the canonical 16:9 virtual canvas
 /// (`0..virtual_width`, `0..virtual_height`, top-left origin) centered inside the window.
@@ -95,8 +95,7 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
     }
 
     for pickup in &state.falling_powerups {
-        let b = pickup.bounds();
-        draw_rectangle(b.x, b.y, b.width, b.height, PICKUP_COLOR);
+        draw_falling_powerup(pickup);
     }
 
     for laser in &state.lasers {
@@ -163,6 +162,41 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
 
 fn to_mq_color(rgba: Rgba) -> Color {
     Color::new(rgba.r, rgba.g, rgba.b, rgba.a)
+}
+
+/// Renders a single falling power-up pickup using color-coded 2D primitives and a short badge.
+fn draw_falling_powerup(pickup: &FallingPowerUp) {
+    let b = pickup.bounds();
+    if b.width <= 0.0 || b.height <= 0.0 {
+        return;
+    }
+
+    let visual = pickup.kind.visual();
+    let fill = to_mq_color(visual.fill);
+    let highlight = to_mq_color(visual.highlight);
+    let border = to_mq_color(visual.border);
+    let badge_text = to_mq_color(visual.badge_text);
+
+    draw_rectangle(b.x, b.y, b.width, b.height, fill);
+    draw_line(
+        b.x + 2.0,
+        b.y + 2.0,
+        b.right() - 2.0,
+        b.y + 2.0,
+        2.0,
+        highlight,
+    );
+    draw_rectangle_lines(b.x, b.y, b.width, b.height, 1.8, border);
+
+    let font_size = (b.height * 0.64).clamp(12.0, 22.0);
+    let dims = measure_text(visual.short_code, None, font_size as u16, 1.0);
+    draw_text(
+        visual.short_code,
+        b.center().x - dims.width * 0.5,
+        b.center().y + dims.offset_y * 0.5,
+        font_size,
+        badge_text,
+    );
 }
 
 /// Renders a single alive brick using simplified Macroquad 2D primitives with
