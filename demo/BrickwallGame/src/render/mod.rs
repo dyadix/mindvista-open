@@ -89,3 +89,88 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::{VIRTUAL_HEIGHT, VIRTUAL_WIDTH};
+    use crate::physics::Vec2 as SimVec2;
+
+    fn project_virtual_to_screen(camera: &Camera2D, viewport: &VirtualViewport, pos: SimVec2) -> SimVec2 {
+        let ndc = camera.matrix().transform_point3(vec3(pos.x, pos.y, 0.0));
+        SimVec2::new(
+            (ndc.x * 0.5 + 0.5) * viewport.window_width,
+            (0.5 - ndc.y * 0.5) * viewport.window_height,
+        )
+    }
+
+    #[test]
+    fn virtual_camera_projection_matches_viewport_across_resized_aspect_ratios() {
+        // Test exact 16:9, HiDPI-like 2x 16:9, ultrawide pillarbox, 4:3 letterbox,
+        // portrait letterbox, and compact resized windows.
+        let sizes = [
+            (1280.0_f32, 720.0_f32),
+            (2560.0, 1440.0),
+            (1920.0, 720.0),
+            (3440.0, 1440.0),
+            (1024.0, 768.0),
+            (800.0, 600.0),
+            (600.0, 900.0),
+            (320.0, 180.0),
+        ];
+
+        for (win_w, win_h) in sizes {
+            let vp = VirtualViewport::fit(win_w, win_h);
+            assert!(vp.is_valid(), "viewport {win_w}x{win_h} should be valid");
+
+            let camera = create_virtual_camera(&vp);
+            assert!(
+                camera.viewport.is_none(),
+                "full-window projection keeps HiDPI coordinates consistent across OSes"
+            );
+
+            // Top-left (0, 0), center, and bottom-right (1280, 720) must project to
+            // the exact destination rectangle without Y-flip or aspect distortion.
+            let probes = [
+                SimVec2::new(0.0, 0.0),
+                SimVec2::new(VIRTUAL_WIDTH * 0.5, VIRTUAL_HEIGHT * 0.5),
+                SimVec2::new(VIRTUAL_WIDTH, VIRTUAL_HEIGHT),
+                SimVec2::new(245.5, 610.25),
+            ];
+
+            for probe in probes {
+                let projected = project_virtual_to_screen(&camera, &vp, probe);
+                let expected = vp.virtual_to_screen(probe);
+                assert!(
+                    (projected.x - expected.x).abs() < 1e-3
+                        && (projected.y - expected.y).abs() < 1e-3,
+                    "mismatch at {win_w}x{win_h} for virtual ({}, {}): projected=({}, {}), expected=({}, {})",
+                    probe.x,
+                    probe.y,
+                    projected.x,
+                    projected.y,
+                    expected.x,
+                    expected.y
+                );
+            }
+
+            // Letterbox bars + active canvas destination must tile the entire window without gaps.
+            let bars = vp.letterbox_bars();
+            let active_area = vp.destination.width * vp.destination.height;
+            let bar_area: f32 = bars.iter().map(|b| b.width * b.height).sum();
+            assert!(
+                ((active_area + bar_area) - (win_w * win_h)).abs() < 1.0,
+                "active canvas + letterbox bars must cover full {win_w}x{win_h} window"
+            );
+        }
+    }
+
+    #[test]
+    fn virtual_camera_handles_minimized_degenerate_viewport_without_nan() {
+        let minimized = VirtualViewport::fit(0.0, 0.0);
+        assert!(!minimized.is_valid());
+        let camera = create_virtual_camera(&minimized);
+        assert!(camera.zoom.x.is_finite() && camera.zoom.y.is_finite());
+        assert!(camera.target.x.is_finite() && camera.target.y.is_finite());
+    }
+}

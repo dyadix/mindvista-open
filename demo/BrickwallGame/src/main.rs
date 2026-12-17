@@ -10,20 +10,47 @@ use brickwall_game::powerups::DEFAULT_DROP_RNG_SEED;
 use brickwall_game::render;
 
 const SMOKE_FRAMES_ENV: &str = "BRICKWALL_SMOKE_FRAMES";
+/// Optional comma-separated `WxH` window sizes (e.g. `1600x720,800x600,1280x720`)
+/// cycled via `request_new_screen_size` during `BRICKWALL_SMOKE_FRAMES` verification runs.
+const SMOKE_RESIZE_ENV: &str = "BRICKWALL_SMOKE_RESIZE";
 /// Minimum horizontal cursor movement (logical window pixels) before pointer control
 /// overrides paddle position, ignoring sub-pixel noise while preserving slow drags.
 const POINTER_MOVE_EPSILON: f32 = 0.25;
+/// Minimum change in logical window dimensions (pixels) treated as a resize event.
+const WINDOW_RESIZE_EPSILON: f32 = 0.5;
 
 /// Tracks horizontal desktop mouse movement across frames so pointer positioning
-/// never teleports the paddle on startup or from vertical-only cursor motion.
+/// never teleports the paddle on startup, vertical-only cursor motion, window resizes,
+/// or restore from minimized state.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct DesktopPointerTracker {
     last_screen_x: Option<f32>,
+    last_window_size: Option<(f32, f32)>,
 }
 
 impl DesktopPointerTracker {
     fn sample(&mut self, screen_pos: SimVec2, viewport: &VirtualViewport) -> Option<f32> {
-        if !screen_pos.x.is_finite() || !screen_pos.y.is_finite() || !viewport.is_valid() {
+        if !viewport.is_valid() {
+            self.last_screen_x = None;
+            self.last_window_size = None;
+            return None;
+        }
+        if !screen_pos.x.is_finite() || !screen_pos.y.is_finite() {
+            return None;
+        }
+
+        let current_size = (viewport.window_width, viewport.window_height);
+        let resized = match self.last_window_size {
+            None => true,
+            Some((prev_w, prev_h)) => {
+                (current_size.0 - prev_w).abs() >= WINDOW_RESIZE_EPSILON
+                    || (current_size.1 - prev_h).abs() >= WINDOW_RESIZE_EPSILON
+            }
+        };
+
+        if resized {
+            self.last_window_size = Some(current_size);
+            self.last_screen_x = Some(screen_pos.x);
             return None;
         }
 
@@ -90,6 +117,25 @@ fn parse_smoke_frames(raw: Option<&str>) -> Option<u32> {
         .filter(|&frames| frames > 0)
 }
 
+fn parse_smoke_resize_targets(raw: Option<&str>) -> Vec<(f32, f32)> {
+    let Some(spec) = raw else {
+        return Vec::new();
+    };
+    spec.split(',')
+        .filter_map(|entry| {
+            let trimmed = entry.trim();
+            let (raw_w, raw_h) = trimmed.split_once('x').or_else(|| trimmed.split_once('X'))?;
+            let w = raw_w.trim().parse::<f32>().ok()?;
+            let h = raw_h.trim().parse::<f32>().ok()?;
+            if w.is_finite() && h.is_finite() && w >= 64.0 && h >= 64.0 {
+                Some((w, h))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn session_drop_rng_seed() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -126,6 +172,11 @@ async fn main() {
     simulate_mouse_with_touch(false);
 
     let smoke_frames = parse_smoke_frames(std::env::var(SMOKE_FRAMES_ENV).ok().as_deref());
+    let smoke_resizes = if smoke_frames.is_some() {
+        parse_smoke_resize_targets(std::env::var(SMOKE_RESIZE_ENV).ok().as_deref())
+    } else {
+        Vec::new()
+    };
     let mut rendered_frames: u32 = 0;
 
     let high_score_store = HighScoreStore::default_desktop();
@@ -136,18 +187,37 @@ async fn main() {
     let mut pointer_tracker = DesktopPointerTracker::default();
 
     loop {
+        if let Some(limit) = smoke_frames
+            && !smoke_resizes.is_empty()
+        {
+            let stride = (limit / (smoke_resizes.len() as u32 + 1)).max(1);
+            if rendered_frames > 0 && rendered_frames.is_multiple_of(stride) {
+                let idx = (rendered_frames / stride) as usize - 1;
+                if let Some(&(target_w, target_h)) = smoke_resizes.get(idx) {
+                    request_new_screen_size(target_w, target_h);
+                }
+            }
+        }
+
         let viewport = VirtualViewport::fit(screen_width(), screen_height());
-        let raw_input = read_desktop_input(&viewport, &mut pointer_tracker);
-        input_latch.push_frame_input(raw_input);
+        if viewport.is_valid() {
+            let raw_input = read_desktop_input(&viewport, &mut pointer_tracker);
+            input_latch.push_frame_input(raw_input);
 
-        let frame_dt = get_frame_time();
-        timestep.advance(frame_dt, |fixed_dt| {
-            let step_input = input_latch.take_step_input();
-            state.update(fixed_dt, &step_input);
-        });
+            let frame_dt = get_frame_time();
+            timestep.advance(frame_dt, |fixed_dt| {
+                let step_input = input_latch.take_step_input();
+                state.update(fixed_dt, &step_input);
+            });
 
-        if state.score.has_unsaved_high_score() {
-            let _ = high_score_store.sync_score(&mut state.score);
+            if state.score.has_unsaved_high_score() {
+                let _ = high_score_store.sync_score(&mut state.score);
+            }
+        } else {
+            // Window is minimized or has degenerate dimensions: suspend simulation
+            // and reset pointer/accumulator state to avoid ball loss or catch-up spikes.
+            let _ = pointer_tracker.sample(SimVec2::ZERO, &viewport);
+            timestep.reset();
         }
 
         render::render_frame(&state, &viewport);
@@ -210,6 +280,16 @@ mod tests {
     }
 
     #[test]
+    fn smoke_resize_parser_accepts_valid_dimensions_and_skips_invalid_entries() {
+        assert!(parse_smoke_resize_targets(None).is_empty());
+        assert!(parse_smoke_resize_targets(Some("")).is_empty());
+        assert_eq!(
+            parse_smoke_resize_targets(Some("1600x720, 800X600, bad, 0x500, 600x900")),
+            vec![(1600.0, 720.0), (800.0, 600.0), (600.0, 900.0)]
+        );
+    }
+
+    #[test]
     fn pointer_tracker_ignores_initial_position_vertical_motion_and_accumulates_slow_drags() {
         // Pillarboxed 1920x720 window: virtual canvas spans screen X in [320..1600] at scale 1.0.
         let vp = VirtualViewport::fit(1920.0, 720.0);
@@ -233,5 +313,42 @@ mod tests {
             .sample(SimVec2::new(50.0, 360.0), &vp)
             .expect("horizontal move into pillarbox should emit clamped X");
         assert!((clamped_left - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pointer_tracker_rebaselines_on_window_resize_and_minimized_restore() {
+        let mut tracker = DesktopPointerTracker::default();
+
+        // Start in 1280x720 (exact 16:9).
+        let vp_hd = VirtualViewport::fit(1280.0, 720.0);
+        assert_eq!(tracker.sample(SimVec2::new(640.0, 360.0), &vp_hd), None);
+        assert_eq!(
+            tracker.sample(SimVec2::new(700.0, 360.0), &vp_hd),
+            Some(700.0)
+        );
+
+        // Resize to letterboxed 800x600 (scale = 0.625, offset_x = 0): even though window-relative
+        // cursor coordinate jumps during maximize/resize, the resize frame re-baselines without teleport.
+        let vp_4_3 = VirtualViewport::fit(800.0, 600.0);
+        assert_eq!(tracker.sample(SimVec2::new(200.0, 300.0), &vp_4_3), None);
+
+        // Subsequent mouse movement maps cleanly using the resized 800x600 viewport scale.
+        let mapped_4_3 = tracker
+            .sample(SimVec2::new(400.0, 300.0), &vp_4_3)
+            .expect("post-resize mouse movement should map to resized virtual X");
+        assert!((mapped_4_3 - 640.0).abs() < 1e-4);
+
+        // Minimize window (0x0 degenerate viewport): resets tracker safely.
+        let vp_min = VirtualViewport::fit(0.0, 0.0);
+        assert_eq!(tracker.sample(SimVec2::new(400.0, 300.0), &vp_min), None);
+
+        // Restore to ultrawide 1920x720 (pillarbox offset_x = 320, scale = 1.0): first restored frame
+        // re-baselines cleanly, then next movement maps accurately inside the pillarboxed canvas.
+        let vp_wide = VirtualViewport::fit(1920.0, 720.0);
+        assert_eq!(tracker.sample(SimVec2::new(960.0, 360.0), &vp_wide), None);
+        let mapped_wide = tracker
+            .sample(SimVec2::new(1020.0, 360.0), &vp_wide)
+            .expect("post-restore mouse movement should map to pillarboxed virtual X");
+        assert!((mapped_wide - 700.0).abs() < 1e-4);
     }
 }
