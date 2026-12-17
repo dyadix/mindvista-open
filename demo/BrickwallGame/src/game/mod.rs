@@ -1,6 +1,7 @@
 //! Top-level game state, entities, desktop input snapshot, and simulation facade.
 
 pub mod highscore;
+pub mod integrity;
 pub mod scoring;
 pub mod timestep;
 pub mod viewport;
@@ -9,6 +10,9 @@ pub use highscore::{
     DESKTOP_APP_DIR, DesktopPlatform, HIGH_SCORE_FILE_VERSION, HIGH_SCORE_FILENAME, HighScoreError,
     HighScoreStore, LINUX_APP_DIR, default_high_score_path, parse_high_score,
     resolve_high_score_path_for, serialize_high_score,
+};
+pub use integrity::{
+    BallLossOutcome, DEFAULT_MAX_INTEGRITY, INITIAL_INTEGRITY, IntegrityStatus, SystemIntegrity,
 };
 pub use scoring::{
     DEFAULT_HITS_PER_COMBO_STEP, DEFAULT_MAX_COMBO_MULTIPLIER, MIN_COMBO_MULTIPLIER, ScoreAward,
@@ -35,8 +39,6 @@ use crate::powerups::{ActiveModules, FallingPowerUp};
 pub const VIRTUAL_WIDTH: f32 = 1280.0;
 /// Canonical virtual canvas height (16:9 desktop aspect ratio).
 pub const VIRTUAL_HEIGHT: f32 = 720.0;
-/// Starting System Integrity (lives) count.
-pub const INITIAL_INTEGRITY: u8 = 3;
 
 /// High-level state machine phases for the game session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,8 +323,66 @@ impl GameState {
             active_modules: ActiveModules::default(),
             score: ScoreState::new(),
             integrity: INITIAL_INTEGRITY,
-            max_integrity: INITIAL_INTEGRITY,
+            max_integrity: DEFAULT_MAX_INTEGRITY,
         }
+    }
+
+    /// Returns a pure [`SystemIntegrity`] snapshot reflecting current and maximum lives.
+    pub const fn system_integrity(&self) -> SystemIntegrity {
+        SystemIntegrity::from_counts(self.integrity, self.max_integrity)
+    }
+
+    /// Returns the qualitative [`IntegrityStatus`] band (`Nominal`, `Degraded`, `Critical`, `Depleted`).
+    pub const fn integrity_status(&self) -> IntegrityStatus {
+        self.system_integrity().status()
+    }
+
+    /// Returns `true` when System Integrity has reached zero.
+    pub const fn is_integrity_depleted(&self) -> bool {
+        self.integrity == 0
+    }
+
+    /// Restores up to `amount` units of System Integrity capped at `max_integrity`.
+    /// Returns the actual number of units restored.
+    pub fn repair_integrity(&mut self, amount: u8) -> u8 {
+        let mut tracker = self.system_integrity();
+        let restored = tracker.repair(amount);
+        self.integrity = tracker.current;
+        restored
+    }
+
+    /// Restores System Integrity back to `max_integrity`.
+    pub fn reset_integrity(&mut self) {
+        let mut tracker = self.system_integrity();
+        tracker.reset();
+        self.integrity = tracker.current;
+    }
+
+    /// Resolves losing the final active ball in play:
+    /// - Resets the active combo multiplier while preserving score and high score.
+    /// - Decrements System Integrity by 1 (saturating at 0).
+    /// - If lives remain, resets transient playfield entities (paddle centered at base width,
+    ///   fresh attached serve ball, cleared lasers, falling power-ups, and active modules)
+    ///   while preserving brick damage/sector progress, and enters [`GamePhase::Serving`].
+    /// - If System Integrity reaches 0, clears active play hazards/balls and transitions
+    ///   to [`GamePhase::GameOver`].
+    pub fn handle_ball_loss(&mut self) -> BallLossOutcome {
+        self.score.on_ball_lost();
+        let mut tracker = self.system_integrity();
+        let outcome = tracker.lose_life();
+        self.integrity = tracker.current;
+
+        match outcome {
+            BallLossOutcome::ResetForServe { .. } => {
+                self.reset_playfield_entities();
+                self.phase = GamePhase::Serving;
+            }
+            BallLossOutcome::GameOver => {
+                self.trigger_game_over();
+            }
+        }
+
+        outcome
     }
 
     /// Total number of sectors registered in the active [`SectorCatalog`].
@@ -500,9 +560,7 @@ impl GameState {
                 self.balls.remove(idx);
             }
             if self.balls.is_empty() {
-                self.score.on_ball_lost();
-                self.balls.push(Ball::resting_on(&self.paddle));
-                self.phase = GamePhase::Serving;
+                self.handle_ball_loss();
             }
         }
     }
@@ -514,6 +572,18 @@ impl GameState {
         self.falling_powerups.clear();
         self.active_modules.clear();
         self.score.reset_combo();
+    }
+
+    fn trigger_game_over(&mut self) {
+        self.balls.clear();
+        self.lasers.clear();
+        self.falling_powerups.clear();
+        self.active_modules.clear();
+        self.paddle
+            .set_width_clamped(self.paddle.base_width, &self.playfield);
+        self.paddle.velocity_x = 0.0;
+        self.sector_clear = None;
+        self.phase = GamePhase::GameOver;
     }
 
     fn trigger_sector_clear(&mut self) {

@@ -7,10 +7,14 @@
 
 use macroquad::prelude::*;
 
-use crate::game::{GameState, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, format_score};
+use crate::game::{GameState, IntegrityStatus, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, format_score};
 
 const HUD_TEXT_PRIMARY: Color = Color::new(0.95, 0.96, 0.98, 1.0);
 const HUD_ACCENT_AMBER: Color = Color::new(0.98, 0.68, 0.25, 1.0);
+const HUD_AMBER_FILL: Color = Color::new(0.98, 0.68, 0.25, 0.32);
+const HUD_CRITICAL_RED: Color = Color::new(0.96, 0.34, 0.22, 1.0);
+const HUD_CRITICAL_FILL: Color = Color::new(0.96, 0.34, 0.22, 0.38);
+const HUD_DEPLETED_OUTLINE: Color = Color::new(0.65, 0.26, 0.22, 0.70);
 const HUD_MUTED: Color = Color::new(0.55, 0.60, 0.66, 1.0);
 const HUD_PANEL_BG: Color = Color::new(0.11, 0.13, 0.15, 0.90);
 
@@ -71,17 +75,8 @@ pub fn render_hud(state: &GameState) {
         HUD_ACCENT_AMBER,
     );
 
-    // Top-right: System Integrity
-    draw_text(
-        format!(
-            "SYSTEM INTEGRITY // {}/{}",
-            state.integrity, state.max_integrity
-        ),
-        VIRTUAL_WIDTH - 310.0,
-        38.0,
-        22.0,
-        HUD_TEXT_PRIMARY,
-    );
+    // Top-right: System Integrity label + triangular icons matching Screenshot.jpeg
+    render_system_integrity(state);
 
     // Right: Combo box
     let combo_x = VIRTUAL_WIDTH - 144.0;
@@ -139,4 +134,66 @@ pub fn render_hud(state: &GameState) {
         18.0,
         HUD_MUTED,
     );
+}
+
+fn render_system_integrity(state: &GameState) {
+    let status = state.integrity_status();
+    let slot_count = state.max_integrity.max(state.integrity) as usize;
+    let icon_w = 20.0;
+    let icon_h = 18.0;
+    let icon_gap = 8.0;
+    let right_margin = 24.0;
+
+    let icons_total_w = if slot_count == 0 {
+        0.0
+    } else {
+        slot_count as f32 * icon_w + (slot_count - 1) as f32 * icon_gap
+    };
+    let icons_start_x = VIRTUAL_WIDTH - right_margin - icons_total_w;
+    let icon_top_y = 22.0;
+
+    let label = "SYSTEM INTEGRITY //";
+    let label_size = 20.0;
+    let label_dims = measure_text(label, None, label_size as u16, 1.0);
+    let label_color = match status {
+        IntegrityStatus::Depleted => HUD_CRITICAL_RED,
+        _ => HUD_TEXT_PRIMARY,
+    };
+    draw_text(
+        label,
+        icons_start_x - label_dims.width - 10.0,
+        38.0,
+        label_size,
+        label_color,
+    );
+
+    let (active_fill, active_outline) = match status {
+        IntegrityStatus::Critical => (HUD_CRITICAL_FILL, HUD_CRITICAL_RED),
+        _ => (HUD_AMBER_FILL, HUD_ACCENT_AMBER),
+    };
+    let empty_outline = match status {
+        IntegrityStatus::Depleted => HUD_DEPLETED_OUTLINE,
+        _ => Color::new(HUD_MUTED.r, HUD_MUTED.g, HUD_MUTED.b, 0.55),
+    };
+
+    for idx in 0..slot_count {
+        let x = icons_start_x + idx as f32 * (icon_w + icon_gap);
+        let top = vec2(x + icon_w * 0.5, icon_top_y);
+        let bottom_left = vec2(x, icon_top_y + icon_h);
+        let bottom_right = vec2(x + icon_w, icon_top_y + icon_h);
+
+        let is_active = (idx as u8) < state.integrity;
+        if is_active {
+            draw_triangle(top, bottom_left, bottom_right, active_fill);
+            draw_triangle_lines(top, bottom_left, bottom_right, 2.0, active_outline);
+            // Small inner chevron highlight echoing Screenshot.jpeg's glowing triangle core.
+            let inner_top = vec2(x + icon_w * 0.5, icon_top_y + 6.0);
+            let inner_bl = vec2(x + 5.5, icon_top_y + icon_h - 3.5);
+            let inner_br = vec2(x + icon_w - 5.5, icon_top_y + icon_h - 3.5);
+            draw_triangle_lines(inner_top, inner_bl, inner_br, 1.2, active_outline);
+        } else {
+            draw_triangle(top, bottom_left, bottom_right, HUD_PANEL_BG);
+            draw_triangle_lines(top, bottom_left, bottom_right, 1.5, empty_outline);
+        }
+    }
 }

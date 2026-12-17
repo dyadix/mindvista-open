@@ -4,7 +4,7 @@ pub mod hud;
 
 use macroquad::prelude::*;
 
-use crate::game::{GamePhase, GameState, VirtualViewport};
+use crate::game::{GamePhase, GameState, VirtualViewport, format_score};
 use crate::levels::{Brick, BrickSurfaceDetail, Rgba};
 
 const LETTERBOX_COLOR: Color = Color::new(0.02, 0.02, 0.03, 1.0);
@@ -156,6 +156,8 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
         );
     } else if state.phase == GamePhase::SectorClear {
         draw_sector_clear_overlay(state);
+    } else if state.phase == GamePhase::GameOver {
+        draw_game_over_overlay(state);
     }
 
     // Restore default screen-space camera and mask letterbox/pillarbox margins.
@@ -397,4 +399,70 @@ fn draw_sector_clear_overlay(state: &GameState) {
         draw_rectangle(bar_x, bar_y, bar_w, bar_h, Color::new(0.16, 0.19, 0.23, 1.0));
         draw_rectangle(bar_x, bar_y, bar_w * ratio, bar_h, accent);
     }
+}
+
+/// Renders a clean minimal overlay when System Integrity reaches zero and triggers Game Over.
+fn draw_game_over_overlay(state: &GameState) {
+    let area = state.playfield.area;
+    let center = area.center();
+    let panel_w = 560.0;
+    let panel_h = 172.0;
+    let panel_x = center.x - panel_w * 0.5;
+    let panel_y = center.y - panel_h * 0.5;
+
+    let panel_bg = Color::new(0.08, 0.09, 0.11, 0.93);
+    let danger = Color::new(0.96, 0.34, 0.22, 1.0);
+    let accent = Color::new(0.98, 0.68, 0.25, 1.0);
+    let primary = Color::new(0.95, 0.96, 0.98, 1.0);
+    let muted = Color::new(0.65, 0.70, 0.76, 1.0);
+
+    draw_rectangle(panel_x, panel_y, panel_w, panel_h, panel_bg);
+    draw_rectangle_lines(panel_x, panel_y, panel_w, panel_h, 2.0, danger);
+
+    let title = "SYSTEM INTEGRITY DEPLETED";
+    let title_dims = measure_text(title, None, 30, 1.0);
+    draw_text(
+        title,
+        center.x - title_dims.width * 0.5,
+        panel_y + 46.0,
+        30.0,
+        danger,
+    );
+
+    let subtitle = "GAME OVER";
+    let sub_dims = measure_text(subtitle, None, 22, 1.0);
+    draw_text(
+        subtitle,
+        center.x - sub_dims.width * 0.5,
+        panel_y + 78.0,
+        22.0,
+        primary,
+    );
+
+    let score_line = format!(
+        "SCORE // {}   HIGH SCORE // {}",
+        format_score(state.score.score),
+        format_score(state.score.high_score)
+    );
+    let score_dims = measure_text(&score_line, None, 20, 1.0);
+    draw_text(
+        &score_line,
+        center.x - score_dims.width * 0.5,
+        panel_y + 116.0,
+        20.0,
+        accent,
+    );
+
+    let stats_line = format!(
+        "SECTORS CLEARED: {}   SECTOR: {}",
+        state.sectors_cleared, state.sector.code
+    );
+    let stats_dims = measure_text(&stats_line, None, 18, 1.0);
+    draw_text(
+        &stats_line,
+        center.x - stats_dims.width * 0.5,
+        panel_y + 148.0,
+        18.0,
+        muted,
+    );
 }

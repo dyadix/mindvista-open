@@ -18,10 +18,11 @@ mod tests {
     use macroquad::prelude::vec3;
 
     use crate::game::{
-        Ball, DEFAULT_MAX_COMBO_MULTIPLIER, DesktopPlatform, FIXED_TIMESTEP_DT, FixedTimestep,
-        GamePhase, GameState, HIGH_SCORE_FILENAME, HighScoreError, HighScoreStore,
-        INITIAL_INTEGRITY, InputLatch, InputState, LaserBolt, Paddle, ScoreState, ScoringConfig,
-        VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, VirtualViewport,
+        Ball, BallLossOutcome, DEFAULT_MAX_COMBO_MULTIPLIER, DEFAULT_MAX_INTEGRITY,
+        DesktopPlatform, FIXED_TIMESTEP_DT, FixedTimestep, GamePhase, GameState,
+        HIGH_SCORE_FILENAME, HighScoreError, HighScoreStore, INITIAL_INTEGRITY, InputLatch,
+        InputState, IntegrityStatus, LaserBolt, Paddle, ScoreState, ScoringConfig,
+        SystemIntegrity, VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, VirtualViewport,
         brick_hit_base_points, format_score, parse_high_score, resolve_high_score_path_for,
         serialize_high_score,
     };
@@ -2720,5 +2721,321 @@ mod tests {
         assert_eq!(state.score.consecutive_hits, 0);
 
         let _ = std::fs::remove_file(&unique_path);
+    }
+
+    #[test]
+    fn system_integrity_counter_tracks_three_lives_status_repairs_and_depletion() {
+        let mut integrity = SystemIntegrity::new();
+        assert_eq!(integrity.current, INITIAL_INTEGRITY);
+        assert_eq!(integrity.max, DEFAULT_MAX_INTEGRITY);
+        assert_eq!(integrity.current, 3);
+        assert_eq!(integrity.status(), IntegrityStatus::Nominal);
+        assert!(integrity.is_full());
+        assert!(!integrity.is_critical());
+        assert!(!integrity.is_depleted());
+        assert!((integrity.ratio() - 1.0).abs() < 1e-5);
+
+        // Life 1 lost: 3 -> 2 (Degraded, re-serve).
+        let loss1 = integrity.lose_life();
+        assert_eq!(
+            loss1,
+            BallLossOutcome::ResetForServe {
+                remaining_integrity: 2
+            }
+        );
+        assert!(!loss1.is_game_over());
+        assert_eq!(loss1.remaining_integrity(), 2);
+        assert_eq!(integrity.status(), IntegrityStatus::Degraded);
+        assert!(!integrity.is_full());
+        assert!((integrity.ratio() - (2.0 / 3.0)).abs() < 1e-5);
+
+        // Life 2 lost: 2 -> 1 (Critical, re-serve).
+        let loss2 = integrity.lose_life();
+        assert_eq!(
+            loss2,
+            BallLossOutcome::ResetForServe {
+                remaining_integrity: 1
+            }
+        );
+        assert!(integrity.is_critical());
+        assert_eq!(integrity.status(), IntegrityStatus::Critical);
+
+        // Life 3 lost: 1 -> 0 (Depleted, Game Over).
+        let loss3 = integrity.lose_life();
+        assert_eq!(loss3, BallLossOutcome::GameOver);
+        assert!(loss3.is_game_over());
+        assert_eq!(loss3.remaining_integrity(), 0);
+        assert!(integrity.is_depleted());
+        assert_eq!(integrity.status(), IntegrityStatus::Depleted);
+        assert!((integrity.ratio() - 0.0).abs() < 1e-5);
+
+        // Additional loss at 0 stays saturated at 0 and still reports GameOver.
+        assert_eq!(integrity.lose_life(), BallLossOutcome::GameOver);
+        assert_eq!(integrity.current, 0);
+
+        // Repair restores up to max cap without exceeding it.
+        assert_eq!(integrity.repair(0), 0);
+        assert_eq!(integrity.repair(1), 1);
+        assert_eq!(integrity.current, 1);
+        assert_eq!(integrity.repair(10), 2);
+        assert_eq!(integrity.current, 3);
+        assert_eq!(integrity.repair(1), 0);
+
+        // Reset restores full max capacity.
+        integrity.lose_life();
+        integrity.lose_life();
+        integrity.reset();
+        assert_eq!(integrity.current, 3);
+        assert_eq!(integrity.status(), IntegrityStatus::Nominal);
+
+        // Edge cases: zero max capacity and over-cap snapshots never panic or shrink on repair.
+        let zero_max = SystemIntegrity::with_max(0);
+        assert!(zero_max.is_depleted());
+        assert_eq!(zero_max.status(), IntegrityStatus::Depleted);
+        assert!((zero_max.ratio() - 0.0).abs() < 1e-5);
+
+        let mut over_cap = SystemIntegrity::from_counts(5, 3);
+        assert!(over_cap.is_full());
+        assert_eq!(over_cap.repair(2), 0);
+        assert_eq!(over_cap.current, 5);
+        assert!((over_cap.ratio() - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn ball_loss_resets_round_entities_preserves_brick_progress_and_triggers_game_over_at_zero() {
+        let mut state = GameState::with_high_score(500);
+        assert_eq!(state.integrity, 3);
+        assert_eq!(state.max_integrity, 3);
+        assert_eq!(state.integrity_status(), IntegrityStatus::Nominal);
+        assert!(!state.is_integrity_depleted());
+
+        // Set up an active Playing state with partial brick progress, combo, score, and transient entities.
+        state.phase = GamePhase::Playing;
+        let cx = state.playfield.area.center().x;
+        let mut damaged_stone = Brick::new(
+            BrickKind::ReinforcedStone,
+            Rect::new(cx - 40.0, 200.0, 80.0, 24.0),
+        );
+        damaged_stone.hit(); // HP 2 -> 1 (cracked)
+        let mut broken_terracotta = Brick::new(
+            BrickKind::Terracotta,
+            Rect::new(cx + 60.0, 200.0, 80.0, 24.0),
+        );
+        broken_terracotta.hit(); // HP 1 -> 0 (destroyed)
+        state.bricks = vec![damaged_stone, broken_terracotta];
+        state.score.record_brick_hit(BrickKind::Terracotta, true);
+        state.score.record_brick_hit(BrickKind::ReinforcedStone, false);
+        let score_before_miss = state.score.score;
+        assert_eq!(state.score.combo_multiplier, 2);
+
+        state
+            .active_modules
+            .activate_or_refresh(PowerUpKind::OversizedBeam, 10.0);
+        state
+            .active_modules
+            .activate_or_refresh(PowerUpKind::LaserExt, 10.0);
+        state.paddle.set_width_clamped(240.0, &state.playfield);
+        state
+            .paddle
+            .set_center_x_clamped(state.playfield.left() + 140.0, &state.playfield);
+        state.lasers.push(LaserBolt {
+            bounds: Rect::new(cx, 350.0, 4.0, 14.0),
+            velocity_y: -600.0,
+        });
+        state.falling_powerups.push(FallingPowerUp {
+            kind: PowerUpKind::BonusScore,
+            position: Vec2::new(cx, 360.0),
+            velocity: Vec2::new(0.0, 140.0),
+            size: Vec2::new(24.0, 24.0),
+        });
+
+        // Helper to drop a single ball past the bottom miss zone.
+        let drop_ball_into_miss_zone = |gs: &mut GameState| {
+            gs.balls = vec![Ball::free(
+                Vec2::new(
+                    gs.playfield.right() - 24.0,
+                    gs.playfield.miss_line_y() + 4.0,
+                ),
+                Vec2::new(0.0, DEFAULT_BALL_SPEED),
+            )];
+            for _ in 0..10 {
+                gs.update(FIXED_TIMESTEP_DT, &InputState::default());
+                if gs.phase != GamePhase::Playing {
+                    break;
+                }
+            }
+        };
+
+        // Miss #1: 3 -> 2 lives, resets transient entities and re-serves while preserving bricks & score.
+        drop_ball_into_miss_zone(&mut state);
+        assert_eq!(state.integrity, 2);
+        assert_eq!(state.integrity_status(), IntegrityStatus::Degraded);
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.balls.len(), 1);
+        assert!(state.balls[0].attached_to_paddle);
+        assert!((state.paddle.bounds.width - state.paddle.base_width).abs() < 1e-5);
+        assert!((state.paddle.center_x() - state.playfield.area.center().x).abs() < 1e-4);
+        assert_eq!(state.paddle.velocity_x, 0.0);
+        assert!((state.balls[0].position.x - state.paddle.center_x()).abs() < 1e-4);
+        assert!(state.lasers.is_empty());
+        assert!(state.falling_powerups.is_empty());
+        assert!(state.active_modules.modules.is_empty());
+        assert_eq!(state.score.combo_multiplier, 1);
+        assert_eq!(state.score.score, score_before_miss);
+        assert_eq!(state.score.high_score, 500);
+        assert_eq!(state.bricks[0].hp, 1, "damaged brick progress must persist");
+        assert!(!state.bricks[1].is_alive(), "broken brick must stay broken");
+
+        // Launch again and miss #2: 2 -> 1 life (Critical).
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Playing);
+        drop_ball_into_miss_zone(&mut state);
+        assert_eq!(state.integrity, 1);
+        assert_eq!(state.integrity_status(), IntegrityStatus::Critical);
+        assert_eq!(state.phase, GamePhase::Serving);
+
+        // Verify repair_integrity caps at max_integrity and reset_integrity restores max.
+        assert_eq!(state.repair_integrity(1), 1);
+        assert_eq!(state.integrity, 2);
+        assert_eq!(state.repair_integrity(5), 1);
+        assert_eq!(state.integrity, 3);
+        assert_eq!(state.repair_integrity(1), 0);
+
+        // Drop down to final life, add active hazards, and miss the final ball -> Game Over!
+        state.integrity = 1;
+        state.phase = GamePhase::Playing;
+        state
+            .active_modules
+            .activate_or_refresh(PowerUpKind::OversizedBeam, 6.0);
+        state.paddle.set_width_clamped(220.0, &state.playfield);
+        state.lasers.push(LaserBolt {
+            bounds: Rect::new(cx, 300.0, 4.0, 14.0),
+            velocity_y: -600.0,
+        });
+        state.falling_powerups.push(FallingPowerUp {
+            kind: PowerUpKind::IntegrityRepair,
+            position: Vec2::new(cx, 310.0),
+            velocity: Vec2::new(0.0, 120.0),
+            size: Vec2::new(24.0, 24.0),
+        });
+        state.score.record_brick_hit(BrickKind::RivetedMetal, true);
+        let final_score = state.score.score;
+        let final_high_score = state.score.high_score;
+
+        drop_ball_into_miss_zone(&mut state);
+        assert_eq!(state.integrity, 0);
+        assert!(state.is_integrity_depleted());
+        assert_eq!(state.integrity_status(), IntegrityStatus::Depleted);
+        assert_eq!(state.phase, GamePhase::GameOver);
+        assert!(state.balls.is_empty(), "GameOver must leave no active balls");
+        assert!(state.lasers.is_empty());
+        assert!(state.falling_powerups.is_empty());
+        assert!(state.active_modules.modules.is_empty());
+        assert!((state.paddle.bounds.width - state.paddle.base_width).abs() < 1e-5);
+        assert_eq!(state.paddle.velocity_x, 0.0);
+        assert_eq!(state.score.combo_multiplier, 1);
+        assert_eq!(state.score.score, final_score);
+        assert_eq!(state.score.high_score, final_high_score);
+
+        // Simulation stays cleanly frozen in GameOver.
+        for _ in 0..5 {
+            state.update(
+                FIXED_TIMESTEP_DT,
+                &InputState {
+                    move_right: true,
+                    launch_or_fire: true,
+                    ..InputState::default()
+                },
+            );
+        }
+        assert_eq!(state.phase, GamePhase::GameOver);
+        assert_eq!(state.integrity, 0);
+        assert!(state.balls.is_empty());
+
+        // reset_integrity restores max capacity cleanly.
+        state.reset_integrity();
+        assert_eq!(state.integrity, state.max_integrity);
+    }
+
+    #[test]
+    fn multiball_single_miss_preserves_integrity_and_simultaneous_all_miss_costs_one_life() {
+        let mut state = GameState::new();
+        state.phase = GamePhase::Playing;
+        state.score.record_brick_hit(BrickKind::Terracotta, true);
+        state.score.record_brick_hit(BrickKind::Terracotta, true);
+        state.score.record_brick_hit(BrickKind::Terracotta, true);
+        assert_eq!(state.score.combo_multiplier, 3);
+        state
+            .active_modules
+            .activate_or_refresh(PowerUpKind::LaserExt, 12.0);
+        state.falling_powerups.push(FallingPowerUp {
+            kind: PowerUpKind::MultiBall,
+            position: Vec2::new(state.playfield.area.center().x, 300.0),
+            velocity: Vec2::new(0.0, 120.0),
+            size: Vec2::new(24.0, 24.0),
+        });
+
+        // Two free balls: ball 0 exits the bottom miss zone while ball 1 stays safely in play.
+        state.balls = vec![
+            Ball::free(
+                Vec2::new(
+                    state.playfield.right() - 24.0,
+                    state.playfield.miss_line_y() + 8.0,
+                ),
+                Vec2::new(0.0, DEFAULT_BALL_SPEED),
+            ),
+            Ball::free(
+                Vec2::new(state.playfield.area.center().x, 420.0),
+                Vec2::new(120.0, -300.0),
+            ),
+        ];
+
+        for _ in 0..5 {
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            if state.balls.len() == 1 {
+                break;
+            }
+        }
+        assert_eq!(state.balls.len(), 1);
+        assert_eq!(state.integrity, 3, "losing 1 of 2 balls must not cost integrity");
+        assert_eq!(state.phase, GamePhase::Playing);
+        assert_eq!(state.score.combo_multiplier, 3);
+        assert!(state.active_modules.is_active(PowerUpKind::LaserExt));
+        assert_eq!(state.falling_powerups.len(), 1);
+
+        // Two balls entering the miss zone simultaneously on the same tick cost only ONE life.
+        state.balls = vec![
+            Ball::free(
+                Vec2::new(
+                    state.playfield.left() + 30.0,
+                    state.playfield.miss_line_y() + DEFAULT_BALL_RADIUS + 4.0,
+                ),
+                Vec2::new(0.0, DEFAULT_BALL_SPEED),
+            ),
+            Ball::free(
+                Vec2::new(
+                    state.playfield.right() - 30.0,
+                    state.playfield.miss_line_y() + DEFAULT_BALL_RADIUS + 4.0,
+                ),
+                Vec2::new(0.0, DEFAULT_BALL_SPEED),
+            ),
+        ];
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert_eq!(
+            state.integrity, 2,
+            "losing all balls on the same tick must deduct exactly 1 integrity"
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.balls.len(), 1);
+        assert!(state.balls[0].attached_to_paddle);
+        assert_eq!(state.score.combo_multiplier, 1);
+        assert!(state.active_modules.modules.is_empty());
+        assert!(state.falling_powerups.is_empty());
     }
 }
