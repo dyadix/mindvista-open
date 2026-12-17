@@ -62,10 +62,12 @@ mod tests {
     };
     use crate::render::{
         DEFAULT_GRID_CELL_HEIGHT, DEFAULT_GRID_CELL_WIDTH, HUD_COMBO_BOX_HEIGHT,
-        HUD_COMBO_BOX_WIDTH, HUD_INTEGRITY_ICON_WIDTH, HUD_PROGRESS_BAR_WIDTH, PickupIconKind,
-        PlayfieldGridConfig, brick_crack_segments, brick_damage_pips,
-        collect_active_module_entries, compute_hud_layout, compute_laser_visual_layout,
-        compute_paddle_visual_layout, compute_playfield_grid, compute_serve_aim_dots,
+        HUD_COMBO_BOX_WIDTH, HUD_INTEGRITY_ICON_WIDTH, HUD_PROGRESS_BAR_WIDTH,
+        OVERLAY_SECTOR_CLEAR_COMPACT_HEIGHT, OVERLAY_SECTOR_CLEAR_PANEL_HEIGHT, OverlayKind,
+        OverlayLineRole, OverlayTone, PickupIconKind, PlayfieldGridConfig, brick_crack_segments,
+        brick_damage_pips, collect_active_module_entries, compute_hud_layout,
+        compute_laser_visual_layout, compute_overlay_layout, compute_paddle_visual_layout,
+        compute_playfield_grid, compute_serve_aim_dots, compute_serving_prompt_layout,
         create_virtual_camera, pickup_icon_well,
     };
 
@@ -5253,5 +5255,241 @@ mod tests {
         let depleted = compute_hud_layout(&state);
         assert_eq!(depleted.integrity.status, IntegrityStatus::Depleted);
         assert!(depleted.integrity.slots.iter().all(|s| !s.active));
+    }
+
+    #[test]
+    fn overlay_layout_renders_title_pause_and_serving_prompt_cleanly_inside_playfield() {
+        let mut state = GameState::new();
+        let area = state.playfield.area;
+
+        // Title phase: Amber modal overlay strictly contained inside playfield area.
+        let title_no_hi = compute_overlay_layout(&state).expect("Title should show modal overlay");
+        assert_eq!(title_no_hi.kind, OverlayKind::Title);
+        assert_eq!(title_no_hi.tone, OverlayTone::Amber);
+        assert_eq!(title_no_hi.scrim_rect, area);
+        assert!(title_no_hi.panel_rect.left() > area.left());
+        assert!(title_no_hi.panel_rect.right() < area.right());
+        assert!(title_no_hi.panel_rect.top() > area.top());
+        assert!(title_no_hi.panel_rect.bottom() < area.bottom());
+        assert!(title_no_hi.header_rect.bottom() < title_no_hi.footer_rect.top());
+        for pt in title_no_hi
+            .top_left_chamfer
+            .into_iter()
+            .chain(title_no_hi.bottom_right_chamfer)
+        {
+            assert!(pt.x >= title_no_hi.panel_rect.left() && pt.x <= title_no_hi.panel_rect.right());
+            assert!(pt.y >= title_no_hi.panel_rect.top() && pt.y <= title_no_hi.panel_rect.bottom());
+        }
+        assert_eq!(title_no_hi.title, "BRICKWALL GAME");
+        assert_eq!(title_no_hi.lines[0].text, "SECTOR 03-B // BRICK FABRICATION");
+        assert_eq!(title_no_hi.lines[1].text, "HIGH SCORE // 000,000");
+        assert_eq!(title_no_hi.lines[1].role, OverlayLineRole::Detail);
+        assert_eq!(title_no_hi.lines[2].role, OverlayLineRole::ActionPrompt);
+        assert!(title_no_hi.controls_hint.contains("MOUSE"));
+        assert!(!title_no_hi.controls_hint.contains("TOUCH"));
+        assert!(compute_serving_prompt_layout(&state).is_none());
+
+        // Non-zero persisted high score upgrades the high-score line to Highlight emphasis.
+        state.score.apply_loaded_high_score(150_000);
+        let title_with_hi = compute_overlay_layout(&state).expect("Title with high score");
+        assert_eq!(title_with_hi.lines[1].text, "HIGH SCORE // 150,000");
+        assert_eq!(title_with_hi.lines[1].role, OverlayLineRole::Highlight);
+
+        // Serving phase: no modal overlay, lightweight launch pill clears bricks and paddle.
+        assert!(state.start_game());
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert!(compute_overlay_layout(&state).is_none());
+        let serve_prompt =
+            compute_serving_prompt_layout(&state).expect("Serving should show launch prompt");
+        let lowest_brick_bottom = state
+            .bricks
+            .iter()
+            .filter(|b| b.is_alive())
+            .map(|b| b.bounds.bottom())
+            .fold(area.top(), f32::max);
+        assert!(serve_prompt.pill_rect.left() >= area.left());
+        assert!(serve_prompt.pill_rect.right() <= area.right());
+        assert!(serve_prompt.pill_rect.top() > lowest_brick_bottom);
+        assert!(serve_prompt.pill_rect.bottom() < state.paddle.bounds.top());
+        assert_eq!(serve_prompt.text, "PRESS SPACE OR CLICK TO LAUNCH");
+
+        // Paused from Serving remembers SERVING status and current progress.
+        assert!(state.pause());
+        let paused_serving = compute_overlay_layout(&state).expect("Paused should show overlay");
+        assert_eq!(paused_serving.kind, OverlayKind::Paused);
+        assert_eq!(paused_serving.tone, OverlayTone::Amber);
+        assert_eq!(paused_serving.title, "PAUSED");
+        assert!(paused_serving.lines[0].text.contains("SECTOR 03-B // SERVING"));
+        assert!(paused_serving.lines[0].text.contains("PROGRESS: 0%"));
+        assert!(paused_serving.controls_hint.contains("P / ESC: RESUME"));
+        assert!(paused_serving.controls_hint.contains("R: RESTART"));
+        assert!(paused_serving.controls_hint.contains("BACKSPACE: TITLE"));
+
+        // Resume, launch into Playing (no overlay, no serve prompt), then pause from Playing.
+        assert!(state.resume());
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Playing);
+        assert!(compute_overlay_layout(&state).is_none());
+        assert!(compute_serving_prompt_layout(&state).is_none());
+
+        assert!(state.pause());
+        let paused_playing = compute_overlay_layout(&state).expect("Paused from Playing");
+        assert!(paused_playing.lines[0].text.contains("SECTOR 03-B // PLAYING"));
+    }
+
+    #[test]
+    fn overlay_layout_handles_sector_clear_auto_advance_manual_cycle_wrap_and_campaign_complete() {
+        let mut state = GameState::new();
+        state.progression = SectorProgressionConfig {
+            auto_advance_delay: Some(2.0),
+            loop_catalog: true,
+        };
+        state.start_game();
+        state.phase = GamePhase::Playing;
+        for brick in &mut state.bricks {
+            if brick.is_destructible() {
+                brick.hp = 0;
+            }
+        }
+
+        // Enter SectorClear on sector 0 with auto-advance enabled.
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert_eq!(state.phase, GamePhase::SectorClear);
+        state.update(0.5, &InputState::default());
+
+        let auto_clear =
+            compute_overlay_layout(&state).expect("SectorClear should produce modal overlay");
+        assert_eq!(auto_clear.kind, OverlayKind::SectorClear);
+        assert_eq!(auto_clear.tone, OverlayTone::Amber);
+        assert_eq!(auto_clear.kicker, "SECTOR COMPLETE // 100%");
+        assert_eq!(auto_clear.title, "SECTOR 03-B CLEARED");
+        assert_eq!(auto_clear.lines[0].text, "NEXT: SECTOR 04-A // FOUNDRY KILN");
+        assert!((auto_clear.panel_rect.height - OVERLAY_SECTOR_CLEAR_PANEL_HEIGHT).abs() < 1e-4);
+        assert!(auto_clear.controls_hint.contains("NEXT SECTOR"));
+
+        let bar = auto_clear
+            .progress_bar
+            .as_ref()
+            .expect("auto-advance mode should include a progress bar");
+        assert!((bar.ratio - 0.25).abs() < 1e-3);
+        assert!((bar.fill_rect.width - bar.track_rect.width * bar.ratio).abs() < 1e-3);
+        assert!(bar.track_rect.left() > auto_clear.panel_rect.left());
+        assert!(bar.track_rect.right() < auto_clear.panel_rect.right());
+        assert!(bar.track_rect.top() > auto_clear.header_rect.bottom());
+        assert!(bar.track_rect.bottom() < auto_clear.footer_rect.top());
+        assert_eq!(bar.label.as_deref(), Some("AUTO-ADVANCE IN 1.5S"));
+
+        // Manual-only mode omits the progress bar and uses compact panel height.
+        state.progression.auto_advance_delay = None;
+        assert!(state.load_sector(3));
+        state.phase = GamePhase::Playing;
+        for brick in &mut state.bricks {
+            if brick.is_destructible() {
+                brick.hp = 0;
+            }
+        }
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert_eq!(state.phase, GamePhase::SectorClear);
+
+        let wrapped_manual =
+            compute_overlay_layout(&state).expect("final sector clear with looping enabled");
+        assert_eq!(wrapped_manual.kicker, "CYCLE 1 COMPLETE // 100%");
+        assert_eq!(wrapped_manual.title, "SECTOR 06-D CLEARED");
+        assert_eq!(
+            wrapped_manual.lines[0].text,
+            "NEXT: SECTOR 03-B // BRICK FABRICATION"
+        );
+        assert!(wrapped_manual.progress_bar.is_none());
+        assert!(
+            (wrapped_manual.panel_rect.height - OVERLAY_SECTOR_CLEAR_COMPACT_HEIGHT).abs() < 1e-4
+        );
+
+        // Non-looping final sector displays Campaign Complete without a next sector or timer bar.
+        state.progression.loop_catalog = false;
+        assert!(state.load_sector(3));
+        state.phase = GamePhase::Playing;
+        for brick in &mut state.bricks {
+            if brick.is_destructible() {
+                brick.hp = 0;
+            }
+        }
+        state.update(FIXED_TIMESTEP_DT, &InputState::default());
+        assert_eq!(state.phase, GamePhase::SectorClear);
+
+        let campaign_done =
+            compute_overlay_layout(&state).expect("non-looping final sector clear");
+        assert_eq!(campaign_done.kicker, "CAMPAIGN COMPLETE // 100%");
+        assert_eq!(campaign_done.lines[0].text, "ALL SECTORS CLEARED");
+        assert!(campaign_done.progress_bar.is_none());
+        assert!(campaign_done.controls_hint.contains("R: RESTART CAMPAIGN"));
+        assert!(!campaign_done.controls_hint.contains("NEXT SECTOR"));
+    }
+
+    #[test]
+    fn overlay_layout_handles_game_over_lockout_new_high_score_and_small_playfield_clamping() {
+        let mut state = GameState::with_high_score(100_000);
+        state.start_game();
+        state.phase = GamePhase::Playing;
+        state.integrity = 1;
+        state.sectors_cleared = 2;
+        for _ in 0..4 {
+            state.score.record_brick_hit(BrickKind::RivetedMetal, true);
+        }
+
+        // Lose final life -> GameOver enters accidental-dismissal lockout immediately.
+        assert_eq!(state.handle_ball_loss(), BallLossOutcome::GameOver);
+        assert_eq!(state.phase, GamePhase::GameOver);
+
+        let locked = compute_overlay_layout(&state).expect("GameOver should show modal overlay");
+        assert_eq!(locked.kind, OverlayKind::GameOver);
+        assert_eq!(locked.tone, OverlayTone::Danger);
+        assert_eq!(locked.kicker, "SYSTEM INTEGRITY DEPLETED");
+        assert_eq!(locked.title, "GAME OVER");
+        assert!(!locked.launch_restart_ready);
+        assert_eq!(locked.lines[2].text, "PRESS R TO RESTART");
+        assert_eq!(locked.controls_hint, "R: RESTART   ESC / BACKSPACE: TITLE");
+        assert!(locked.lines[1].text.contains("SECTORS CLEARED: 2"));
+        assert!(locked.lines[1].text.contains("MAX COMBO: x4"));
+        assert!(locked.lines[1].text.contains("SECTOR 03-B"));
+
+        // Advancing past the lockout duration unlocks Space / Click restart messaging.
+        state.update(
+            DEFAULT_GAME_OVER_RESTART_LOCKOUT_SECONDS + 0.05,
+            &InputState::default(),
+        );
+        let unlocked = compute_overlay_layout(&state).expect("GameOver after lockout");
+        assert!(unlocked.launch_restart_ready);
+        assert!(unlocked.lines[2].text.contains("SPACE, CLICK, OR R"));
+        assert!(unlocked.controls_hint.contains("SPACE / CLICK / R: RESTART"));
+
+        // Setting a new high score highlights the record in the Game Over kicker.
+        state.score.score = 150_000;
+        state.score.high_score = 150_000;
+        let record = compute_overlay_layout(&state).expect("GameOver with new high score");
+        assert_eq!(record.kicker, "NEW HIGH SCORE // INTEGRITY DEPLETED");
+        assert!(record.lines[0].text.contains("SCORE // 150,000"));
+        assert!(record.lines[0].text.contains("HIGH SCORE // 150,000"));
+
+        // Compact custom playfield clamps the panel strictly inside playfield bounds.
+        let compact_pf = PlayfieldBounds::new(Rect::new(40.0, 40.0, 300.0, 200.0));
+        let mut compact_state = GameState::with_catalog(compact_pf, SectorCatalog::builtin());
+        let compact_overlay =
+            compute_overlay_layout(&compact_state).expect("compact playfield overlay");
+        assert!(compact_overlay.panel_rect.left() >= compact_pf.area.left());
+        assert!(compact_overlay.panel_rect.right() <= compact_pf.area.right());
+        assert!(compact_overlay.panel_rect.top() >= compact_pf.area.top());
+        assert!(compact_overlay.panel_rect.bottom() <= compact_pf.area.bottom());
+
+        // Degenerate playfield bounds safely return None without NaN/panic.
+        compact_state.playfield.area = Rect::new(0.0, 0.0, 0.0, 0.0);
+        assert!(compute_overlay_layout(&compact_state).is_none());
+        compact_state.phase = GamePhase::Serving;
+        assert!(compute_serving_prompt_layout(&compact_state).is_none());
     }
 }
