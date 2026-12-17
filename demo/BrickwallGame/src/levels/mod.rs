@@ -1,6 +1,6 @@
 //! Brick definitions, staggered wall layout descriptors, and sector progression state.
 
-use crate::physics::Rect;
+use crate::physics::{BrickCollider, Rect};
 
 /// Brick archetypes inspired by the industrial brickwall theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +68,32 @@ impl Brick {
 
     pub const fn is_alive(&self) -> bool {
         !self.is_destructible() || self.hp > 0
+    }
+
+    /// Applies one hit of damage to this brick.
+    ///
+    /// Destructible bricks decrement `hp` by 1 and return `true` on the hit that destroys them.
+    /// Indestructible bricks (`SteelGrate`) and already-destroyed bricks return `false`.
+    pub fn apply_hit(&mut self) -> bool {
+        if !self.is_destructible() || self.hp == 0 {
+            return false;
+        }
+        self.hp -= 1;
+        self.hp == 0
+    }
+}
+
+impl BrickCollider for Brick {
+    fn is_solid(&self) -> bool {
+        self.is_alive()
+    }
+
+    fn collider_bounds(&self) -> Rect {
+        self.bounds
+    }
+
+    fn on_ball_hit(&mut self) -> bool {
+        self.apply_hit()
     }
 }
 

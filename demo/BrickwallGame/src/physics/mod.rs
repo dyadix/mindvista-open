@@ -4,15 +4,21 @@
 //! unit-tested headlessly across Linux, Windows, and macOS.
 
 pub mod ball;
+pub mod brick;
 
 pub use ball::{
     ANTI_STUCK_HORIZONTAL_NUDGE_RATIO, BallAntiStuckState, BallPhysicsConfig, BallStepEvents,
     DEFAULT_BALL_RADIUS, DEFAULT_BALL_SPEED, DEFAULT_SERVE_ANGLE_DEG, MAX_BALL_SPEED,
-    MAX_CONSECUTIVE_VERTICAL_BOUNCES, MAX_CONSECUTIVE_WALL_BOUNCES, MAX_PADDLE_BOUNCE_ANGLE_DEG,
-    MAX_SERVE_ANGLE_DEG, MIN_BALL_SPEED, MIN_HORIZONTAL_SPEED_RATIO, MIN_SERVE_ANGLE_DEG,
-    MIN_VERTICAL_SPEED_RATIO, clamp_ball_speed, compute_paddle_bounce_velocity,
-    compute_serve_velocity, enforce_min_vertical_velocity, reflect_off_playfield_walls,
-    resolve_ball_paddle_collision, step_ball,
+    MAX_BALL_SUBSTEPS, MAX_CONSECUTIVE_VERTICAL_BOUNCES, MAX_CONSECUTIVE_WALL_BOUNCES,
+    MAX_PADDLE_BOUNCE_ANGLE_DEG, MAX_SERVE_ANGLE_DEG, MAX_SUBSTEP_RADIUS_FRACTION, MIN_BALL_SPEED,
+    MIN_HORIZONTAL_SPEED_RATIO, MIN_SERVE_ANGLE_DEG, MIN_VERTICAL_SPEED_RATIO, clamp_ball_speed,
+    compute_ball_substeps, compute_paddle_bounce_velocity, compute_serve_velocity,
+    enforce_min_vertical_velocity, reflect_off_playfield_walls, resolve_ball_paddle_collision,
+    step_ball, step_ball_with_bricks,
+};
+pub use brick::{
+    BrickCollider, BrickCollisionEvent, BrickResolution, MAX_BRICK_RESOLUTIONS_PER_SUBSTEP,
+    closest_point_on_rect, reflect_velocity_off_brick, resolve_ball_brick_collision,
 };
 
 use std::ops::{Add, Mul, Neg, Sub};

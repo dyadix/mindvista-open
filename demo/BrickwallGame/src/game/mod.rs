@@ -11,8 +11,8 @@ pub use viewport::{VIRTUAL_ASPECT_RATIO, VirtualViewport};
 
 use crate::levels::{Brick, SectorDefinition, SectorProgress};
 use crate::physics::{
-    BallAntiStuckState, BallPhysicsConfig, BallStepEvents, DEFAULT_BALL_RADIUS, PlayfieldBounds,
-    Rect, Vec2, compute_serve_velocity, step_ball,
+    BallAntiStuckState, BallPhysicsConfig, BallStepEvents, BrickCollider, DEFAULT_BALL_RADIUS,
+    PlayfieldBounds, Rect, Vec2, compute_serve_velocity, step_ball_with_bricks,
 };
 use crate::powerups::{ActiveModules, FallingPowerUp};
 
@@ -192,19 +192,20 @@ impl Ball {
     }
 
     /// Advances a free ball by `dt` seconds with wall reflections, hit-offset paddle bounce,
-    /// speed clamping, and anti-stuck safeguards.
-    pub fn step(
+    /// sub-stepped brick collisions, speed clamping, and anti-stuck safeguards.
+    pub fn step_with_bricks<B: BrickCollider>(
         &mut self,
         dt: f32,
         playfield: &PlayfieldBounds,
         paddle: &Paddle,
+        bricks: &mut [B],
         config: &BallPhysicsConfig,
     ) -> BallStepEvents {
         if self.attached_to_paddle {
             self.sync_to_paddle(paddle);
             return BallStepEvents::default();
         }
-        step_ball(
+        step_ball_with_bricks(
             &mut self.position,
             &mut self.velocity,
             self.radius,
@@ -212,8 +213,22 @@ impl Ball {
             dt,
             playfield,
             &paddle.bounds,
+            bricks,
             config,
         )
+    }
+
+    /// Advances a free ball by `dt` seconds without brick obstacles (wall reflections,
+    /// hit-offset paddle bounce, speed clamping, and anti-stuck safeguards).
+    pub fn step(
+        &mut self,
+        dt: f32,
+        playfield: &PlayfieldBounds,
+        paddle: &Paddle,
+        config: &BallPhysicsConfig,
+    ) -> BallStepEvents {
+        let mut no_bricks: [Rect; 0] = [];
+        self.step_with_bricks(dt, playfield, paddle, &mut no_bricks, config)
     }
 }
 
@@ -353,7 +368,13 @@ impl GameState {
             if ball.attached_to_paddle {
                 continue;
             }
-            let events = ball.step(dt, &self.playfield, &self.paddle, &self.ball_physics);
+            let events = ball.step_with_bricks(
+                dt,
+                &self.playfield,
+                &self.paddle,
+                &mut self.bricks,
+                &self.ball_physics,
+            );
             if events.entered_miss_zone {
                 missed_indices.push(idx);
             }

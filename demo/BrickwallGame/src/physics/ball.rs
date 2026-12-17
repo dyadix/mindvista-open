@@ -3,6 +3,7 @@
 //!
 //! Decoupled from Macroquad rendering so ball dynamics can be exhaustively unit-tested headlessly.
 
+use crate::physics::brick::{BrickCollider, BrickCollisionEvent, resolve_ball_bricks_substep};
 use crate::physics::{PlayfieldBounds, PlayfieldCircleContact, Rect, Vec2, circle_vs_rect};
 
 /// Default ball radius in virtual playfield units.
@@ -33,8 +34,11 @@ pub const MAX_CONSECUTIVE_WALL_BOUNCES: u32 = 6;
 pub const MAX_CONSECUTIVE_VERTICAL_BOUNCES: u32 = 3;
 /// Minimum downward `|vy| / speed` ratio used when breaking a repeated wall-only bounce loop.
 const WALL_LOOP_BREAK_VERTICAL_RATIO: f32 = 0.35;
+/// Maximum displacement per substep as a fraction of ball radius (`0.25 * r`),
+/// ensuring fast balls cannot tunnel past thin bricks or misclassify entry faces.
+pub const MAX_SUBSTEP_RADIUS_FRACTION: f32 = 0.25;
 /// Upper bound on displacement sub-steps per `step_ball` invocation to guard pathological `dt` values.
-const MAX_BALL_SUBSTEPS: u32 = 512;
+pub const MAX_BALL_SUBSTEPS: u32 = 1024;
 
 /// Tunable parameters governing ball launch, bounce angles, speed clamping, and anti-stuck behavior.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -156,15 +160,41 @@ impl BallAntiStuckState {
 }
 
 /// Summary of collision and safeguard events generated while stepping a ball.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct BallStepEvents {
+    pub substeps_executed: u32,
     pub wall_hits: u32,
     pub hit_left_wall: bool,
     pub hit_right_wall: bool,
     pub hit_top_wall: bool,
     pub hit_paddle: bool,
+    pub brick_hits: Vec<BrickCollisionEvent>,
     pub anti_stuck_triggered: bool,
     pub entered_miss_zone: bool,
+}
+
+impl BallStepEvents {
+    /// Returns `true` if the ball impacted at least one brick during this step.
+    pub fn hit_any_brick(&self) -> bool {
+        !self.brick_hits.is_empty()
+    }
+}
+
+/// Computes the number of displacement-bounded substeps required to advance a ball
+/// moving at `speed` over `dt` seconds without moving more than `MAX_SUBSTEP_RADIUS_FRACTION * radius`
+/// per substep (clamped to `[1, MAX_BALL_SUBSTEPS]`).
+pub fn compute_ball_substeps(speed: f32, dt: f32, radius: f32) -> u32 {
+    if !speed.is_finite() || !dt.is_finite() || speed <= 0.0 || dt <= 0.0 {
+        return 1;
+    }
+    let r = if radius.is_finite() && radius > 0.0 {
+        radius
+    } else {
+        DEFAULT_BALL_RADIUS
+    };
+    let max_step_dist = (r * MAX_SUBSTEP_RADIUS_FRACTION).max(0.25);
+    let travel = speed * dt;
+    ((travel / max_step_dist).ceil() as u32).clamp(1, MAX_BALL_SUBSTEPS)
 }
 
 fn fallback_velocity(config: &BallPhysicsConfig) -> Vec2 {
@@ -451,7 +481,7 @@ fn choose_inward_horizontal_sign(
     }
 }
 
-fn apply_vertical_loop_nudge(
+pub(crate) fn apply_vertical_loop_nudge(
     position: Vec2,
     velocity: Vec2,
     playfield: &PlayfieldBounds,
@@ -588,10 +618,10 @@ fn handle_paddle_anti_stuck(
 }
 
 /// Advances a free ball by `dt` seconds using displacement-bounded sub-steps, resolving
-/// playfield wall reflections, hit-offset paddle bounces, speed clamping, anti-stuck safeguards,
-/// and open bottom miss-zone detection.
+/// playfield wall reflections, hit-offset paddle bounces, brick circle-vs-AABB collisions,
+/// speed clamping, anti-stuck safeguards, and open bottom miss-zone detection.
 #[allow(clippy::too_many_arguments)]
-pub fn step_ball(
+pub fn step_ball_with_bricks<B: BrickCollider>(
     position: &mut Vec2,
     velocity: &mut Vec2,
     radius: f32,
@@ -599,6 +629,7 @@ pub fn step_ball(
     dt: f32,
     playfield: &PlayfieldBounds,
     paddle_bounds: &Rect,
+    bricks: &mut [B],
     config: &BallPhysicsConfig,
 ) -> BallStepEvents {
     let mut events = BallStepEvents::default();
@@ -638,12 +669,11 @@ pub fn step_ball(
         }
     }
 
-    let speed = velocity.length();
-    let max_step_dist = (r * 0.5).max(1.0);
-    let substeps = ((speed * dt / max_step_dist).ceil() as u32).clamp(1, MAX_BALL_SUBSTEPS);
+    let substeps = compute_ball_substeps(velocity.length(), dt, r);
     let sub_dt = dt / substeps as f32;
 
     for _ in 0..substeps {
+        events.substeps_executed = events.substeps_executed.saturating_add(1);
         position.x += velocity.x * sub_dt;
         position.y += velocity.y * sub_dt;
 
@@ -685,7 +715,48 @@ pub fn step_ball(
             let post_contact = playfield.check_circle_bounds(*position, r);
             *position = post_contact.clamped_position;
         }
+
+        if !bricks.is_empty() {
+            let brick_outcome = resolve_ball_bricks_substep(
+                position, velocity, r, bricks, playfield, anti_stuck, config,
+            );
+            events.brick_hits.extend(brick_outcome.brick_hits);
+            events.anti_stuck_triggered |= brick_outcome.anti_stuck_triggered;
+            for wall_contact in brick_outcome.secondary_wall_contacts {
+                events.wall_hits = events.wall_hits.saturating_add(1);
+                events.hit_left_wall |= wall_contact.hit_left.is_some();
+                events.hit_right_wall |= wall_contact.hit_right.is_some();
+                events.hit_top_wall |= wall_contact.hit_top.is_some();
+            }
+        }
     }
 
     events
+}
+
+/// Advances a free ball by `dt` seconds using displacement-bounded sub-steps without brick
+/// obstacles (resolving playfield walls, paddle bounce, speed clamping, and anti-stuck).
+#[allow(clippy::too_many_arguments)]
+pub fn step_ball(
+    position: &mut Vec2,
+    velocity: &mut Vec2,
+    radius: f32,
+    anti_stuck: &mut BallAntiStuckState,
+    dt: f32,
+    playfield: &PlayfieldBounds,
+    paddle_bounds: &Rect,
+    config: &BallPhysicsConfig,
+) -> BallStepEvents {
+    let mut no_bricks: [Rect; 0] = [];
+    step_ball_with_bricks(
+        position,
+        velocity,
+        radius,
+        anti_stuck,
+        dt,
+        playfield,
+        paddle_bounds,
+        &mut no_bricks,
+        config,
+    )
 }

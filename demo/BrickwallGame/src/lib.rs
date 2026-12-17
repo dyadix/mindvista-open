@@ -22,12 +22,14 @@ mod tests {
     use crate::levels::{Brick, BrickKind, SectorProgress};
     use crate::physics::{
         ANTI_STUCK_HORIZONTAL_NUDGE_RATIO, BallAntiStuckState, BallPhysicsConfig,
-        DEFAULT_BALL_SPEED, DEFAULT_SERVE_ANGLE_DEG, MAX_BALL_SPEED,
-        MAX_CONSECUTIVE_VERTICAL_BOUNCES, MAX_CONSECUTIVE_WALL_BOUNCES,
-        MAX_PADDLE_BOUNCE_ANGLE_DEG, MIN_BALL_SPEED, MIN_VERTICAL_SPEED_RATIO, PlayfieldBounds,
-        PlayfieldWall, Rect, Vec2, circle_vs_rect, clamp_ball_speed,
-        compute_paddle_bounce_velocity, compute_serve_velocity, enforce_min_vertical_velocity,
-        reflect_off_playfield_walls, resolve_ball_paddle_collision, step_ball,
+        DEFAULT_BALL_RADIUS, DEFAULT_BALL_SPEED, DEFAULT_SERVE_ANGLE_DEG, MAX_BALL_SPEED,
+        MAX_BALL_SUBSTEPS, MAX_CONSECUTIVE_VERTICAL_BOUNCES, MAX_CONSECUTIVE_WALL_BOUNCES,
+        MAX_PADDLE_BOUNCE_ANGLE_DEG, MAX_SUBSTEP_RADIUS_FRACTION, MIN_BALL_SPEED,
+        MIN_VERTICAL_SPEED_RATIO, PlayfieldBounds, PlayfieldWall, Rect, Vec2, circle_vs_rect,
+        clamp_ball_speed, compute_ball_substeps, compute_paddle_bounce_velocity,
+        compute_serve_velocity, enforce_min_vertical_velocity, reflect_off_playfield_walls,
+        resolve_ball_brick_collision, resolve_ball_paddle_collision, step_ball,
+        step_ball_with_bricks,
     };
     use crate::powerups::PowerUpKind;
     use crate::render::create_virtual_camera;
@@ -893,5 +895,423 @@ mod tests {
         assert_eq!(state.balls.len(), 1);
         assert!(state.balls[0].attached_to_paddle);
         assert!((state.balls[0].position.x - state.paddle.center_x()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn compute_ball_substeps_scales_with_displacement_and_guards_extremes() {
+        let r = DEFAULT_BALL_RADIUS;
+        let max_step = r * MAX_SUBSTEP_RADIUS_FRACTION;
+
+        // Typical 60 Hz frame at MAX_BALL_SPEED divides into multiple displacement-bounded substeps.
+        let fast_steps = compute_ball_substeps(MAX_BALL_SPEED, FIXED_TIMESTEP_DT, r);
+        let expected_fast = ((MAX_BALL_SPEED * FIXED_TIMESTEP_DT) / max_step).ceil() as u32;
+        assert_eq!(fast_steps, expected_fast);
+        assert!(fast_steps >= 4);
+        assert!(MAX_BALL_SPEED * FIXED_TIMESTEP_DT / fast_steps as f32 <= max_step + 1e-4);
+
+        // Very short travel uses a single substep.
+        assert_eq!(compute_ball_substeps(100.0, FIXED_TIMESTEP_DT, r), 1);
+
+        // Pathological huge dt is bounded cleanly by MAX_BALL_SUBSTEPS.
+        assert_eq!(
+            compute_ball_substeps(5000.0, 10.0, r),
+            MAX_BALL_SUBSTEPS
+        );
+
+        // Non-positive or non-finite inputs safely return 1.
+        for (speed, dt) in [(0.0, 0.016), (500.0, 0.0), (-500.0, 0.016), (f32::NAN, 0.016)] {
+            assert_eq!(compute_ball_substeps(speed, dt, r), 1);
+        }
+    }
+
+    #[test]
+    fn brick_collision_resolves_all_four_faces_and_corner_with_speed_preservation() {
+        let config = BallPhysicsConfig::default();
+        let r = 10.0;
+        let brick_rect = Rect::new(300.0, 200.0, 80.0, 24.0);
+
+        // Bottom face impact: flips vy downward, preserves vx and speed.
+        let mut bricks = [Brick::new(BrickKind::SteelGrate, brick_rect)];
+        let bottom = resolve_ball_brick_collision(
+            Vec2::new(340.0, brick_rect.bottom() + r - 2.0),
+            Vec2::new(240.0, -400.0),
+            r,
+            &mut bricks,
+            &config,
+        )
+        .expect("bottom face hit");
+        assert_eq!(bottom.event.brick_index, 0);
+        assert!(!bottom.event.destroyed);
+        assert!((bottom.event.hit.normal.x).abs() < 1e-5);
+        assert!((bottom.event.hit.normal.y - 1.0).abs() < 1e-5);
+        assert!((bottom.event.contact_point.x - 340.0).abs() < 1e-5);
+        assert!((bottom.event.contact_point.y - brick_rect.bottom()).abs() < 1e-5);
+        assert!((bottom.velocity.x - 240.0).abs() < 1e-3);
+        assert!((bottom.velocity.y - 400.0).abs() < 1e-3);
+        assert_eq!(circle_vs_rect(bottom.position, r, &brick_rect), None);
+
+        // Top face impact: flips vy upward.
+        let top = resolve_ball_brick_collision(
+            Vec2::new(340.0, brick_rect.top() - r + 2.0),
+            Vec2::new(-240.0, 400.0),
+            r,
+            &mut bricks,
+            &config,
+        )
+        .expect("top face hit");
+        assert!((top.event.hit.normal.y - (-1.0)).abs() < 1e-5);
+        assert!((top.velocity.x - (-240.0)).abs() < 1e-3);
+        assert!((top.velocity.y - (-400.0)).abs() < 1e-3);
+        assert_eq!(circle_vs_rect(top.position, r, &brick_rect), None);
+
+        // Left face impact: flips vx leftward.
+        let left = resolve_ball_brick_collision(
+            Vec2::new(brick_rect.left() - r + 2.0, brick_rect.center().y),
+            Vec2::new(400.0, -240.0),
+            r,
+            &mut bricks,
+            &config,
+        )
+        .expect("left face hit");
+        assert!((left.event.hit.normal.x - (-1.0)).abs() < 1e-5);
+        assert!((left.velocity.x - (-400.0)).abs() < 1e-3);
+        assert!((left.velocity.y - (-240.0)).abs() < 1e-3);
+        assert_eq!(circle_vs_rect(left.position, r, &brick_rect), None);
+
+        // Right face impact: flips vx rightward.
+        let right = resolve_ball_brick_collision(
+            Vec2::new(brick_rect.right() + r - 2.0, brick_rect.center().y),
+            Vec2::new(-400.0, 240.0),
+            r,
+            &mut bricks,
+            &config,
+        )
+        .expect("right face hit");
+        assert!((right.event.hit.normal.x - 1.0).abs() < 1e-5);
+        assert!((right.velocity.x - 400.0).abs() < 1e-3);
+        assert!((right.velocity.y - 240.0).abs() < 1e-3);
+        assert_eq!(circle_vs_rect(right.position, r, &brick_rect), None);
+
+        // 45-degree bottom-left corner hit reflects diagonally and preserves speed.
+        let corner_vel = Vec2::new(360.0, -360.0);
+        let corner = resolve_ball_brick_collision(
+            Vec2::new(brick_rect.left() - 6.0, brick_rect.bottom() + 6.0),
+            corner_vel,
+            r,
+            &mut bricks,
+            &config,
+        )
+        .expect("corner hit");
+        assert!(corner.event.hit.normal.x < 0.0 && corner.event.hit.normal.y > 0.0);
+        assert!((corner.velocity.x - (-360.0)).abs() < 1e-2);
+        assert!((corner.velocity.y - 360.0).abs() < 1e-2);
+        assert!((corner.velocity.length() - corner_vel.length()).abs() < 1e-2);
+        assert_eq!(circle_vs_rect(corner.position, r, &brick_rect), None);
+
+        // Separating velocity (already moving away from brick) does not trigger a false hit.
+        let separating = resolve_ball_brick_collision(
+            Vec2::new(340.0, brick_rect.bottom() + r - 1.0),
+            Vec2::new(200.0, 400.0),
+            r,
+            &mut bricks,
+            &config,
+        );
+        assert_eq!(separating, None);
+    }
+
+    #[test]
+    fn substepped_brick_collision_prevents_high_speed_tunneling_through_thin_bricks() {
+        let pf = PlayfieldBounds::default_virtual();
+        let paddle = Rect::new(pf.left(), pf.bottom() - 20.0, 40.0, 10.0);
+        let high_speed_config = BallPhysicsConfig {
+            max_speed: 3200.0,
+            ..BallPhysicsConfig::default()
+        };
+
+        // 1. Ultra-thin horizontal brick (4px tall) with a second brick right behind it.
+        // In a single 0.05s step at 3200 u/s the ball would travel 160px — far more than
+        // brick thickness + ball diameter (26px) — so naive single-step checks would tunnel straight past.
+        let front_brick = Brick::new(BrickKind::Terracotta, Rect::new(500.0, 260.0, 120.0, 4.0));
+        let back_brick = Brick::new(BrickKind::Terracotta, Rect::new(500.0, 240.0, 120.0, 4.0));
+        let mut bricks = vec![front_brick, back_brick];
+
+        let mut pos = Vec2::new(560.0, 310.0);
+        let mut vel = Vec2::new(0.0, -3200.0);
+        let mut anti_stuck = BallAntiStuckState::default();
+
+        let events = step_ball_with_bricks(
+            &mut pos,
+            &mut vel,
+            DEFAULT_BALL_RADIUS,
+            &mut anti_stuck,
+            0.05,
+            &pf,
+            &paddle,
+            &mut bricks,
+            &high_speed_config,
+        );
+
+        assert!(events.substeps_executed >= 50);
+        assert_eq!(events.brick_hits.len(), 1);
+        assert_eq!(events.brick_hits[0].brick_index, 0);
+        assert!(events.brick_hits[0].destroyed);
+        assert!(!bricks[0].is_alive(), "front brick should be destroyed");
+        assert!(
+            bricks[1].is_alive(),
+            "back brick behind the front brick must NOT be hit by tunneling"
+        );
+        assert!(vel.y > 0.0, "ball must bounce downward off the front brick");
+        assert!(
+            pos.y > front_brick.bounds.bottom(),
+            "ball must stay on the entry side after rebounding"
+        );
+
+        // 2. Ultra-thin vertical brick (4px wide) struck horizontally at high speed.
+        let wall_brick = Brick::new(BrickKind::ReinforcedStone, Rect::new(620.0, 220.0, 4.0, 140.0));
+        let mut side_bricks = vec![wall_brick];
+        let mut side_pos = Vec2::new(560.0, 290.0);
+        let mut side_vel = Vec2::new(2800.0, -700.0);
+        let mut side_anti_stuck = BallAntiStuckState::default();
+
+        let side_events = step_ball_with_bricks(
+            &mut side_pos,
+            &mut side_vel,
+            DEFAULT_BALL_RADIUS,
+            &mut side_anti_stuck,
+            0.04,
+            &pf,
+            &paddle,
+            &mut side_bricks,
+            &high_speed_config,
+        );
+
+        assert_eq!(side_events.brick_hits.len(), 1);
+        assert_eq!(side_bricks[0].hp, 1, "2-HP brick should take exactly 1 hit");
+        assert!(side_vel.x < 0.0, "ball must reflect leftward off thin vertical brick");
+        assert!(
+            side_pos.x < wall_brick.bounds.left(),
+            "ball must not tunnel through thin vertical brick"
+        );
+    }
+
+    #[test]
+    fn brick_seam_collision_avoids_ghost_corners_and_double_damage() {
+        let pf = PlayfieldBounds::default_virtual();
+        let paddle = Rect::new(pf.left(), pf.bottom() - 20.0, 40.0, 10.0);
+        let config = BallPhysicsConfig::default();
+
+        // 1. Zero-gap adjacent bricks: approaching slightly left of seam should bounce cleanly
+        // off Brick A's flat bottom face without catching Brick B's internal corner.
+        let mut flush_bricks = vec![
+            Brick::new(BrickKind::Terracotta, Rect::new(400.0, 240.0, 80.0, 24.0)),
+            Brick::new(BrickKind::Terracotta, Rect::new(480.0, 240.0, 80.0, 24.0)),
+        ];
+        let mut pos = Vec2::new(474.0, 290.0);
+        let mut vel = Vec2::new(150.0, -500.0);
+        let mut anti_stuck = BallAntiStuckState::default();
+
+        let events = step_ball_with_bricks(
+            &mut pos,
+            &mut vel,
+            DEFAULT_BALL_RADIUS,
+            &mut anti_stuck,
+            0.06,
+            &pf,
+            &paddle,
+            &mut flush_bricks,
+            &config,
+        );
+
+        assert_eq!(events.brick_hits.len(), 1, "seam hit must damage only one brick");
+        assert_eq!(events.brick_hits[0].brick_index, 0);
+        assert!(!flush_bricks[0].is_alive());
+        assert!(flush_bricks[1].is_alive());
+        assert!(
+            (vel.x - 150.0).abs() < 1e-2,
+            "flat seam bounce must preserve vx without ghost-corner reversal"
+        );
+        assert!((vel.y - 500.0).abs() < 1e-2);
+
+        // 2. Small 2px mortar gap between adjacent bricks struck dead-center from below:
+        // damages only one brick, bounces downward, and leaves zero residual overlap with either brick.
+        let mut mortar_bricks = vec![
+            Brick::new(BrickKind::ReinforcedStone, Rect::new(400.0, 240.0, 79.0, 24.0)),
+            Brick::new(BrickKind::ReinforcedStone, Rect::new(481.0, 240.0, 79.0, 24.0)),
+        ];
+        let mut mpos = Vec2::new(480.0, 282.0);
+        let mut mvel = Vec2::new(0.0, -500.0);
+        let mut m_anti_stuck = BallAntiStuckState::default();
+
+        let mevents = step_ball_with_bricks(
+            &mut mpos,
+            &mut mvel,
+            DEFAULT_BALL_RADIUS,
+            &mut m_anti_stuck,
+            0.025,
+            &pf,
+            &paddle,
+            &mut mortar_bricks,
+            &config,
+        );
+
+        assert_eq!(mevents.brick_hits.len(), 1);
+        let total_hp: u8 = mortar_bricks.iter().map(|b| b.hp).sum();
+        assert_eq!(total_hp, 3, "only one 2-HP brick should take damage on mortar seam hit");
+        assert!(mvel.y > 0.0);
+        for brick in &mortar_bricks {
+            assert_eq!(circle_vs_rect(mpos, DEFAULT_BALL_RADIUS, &brick.bounds), None);
+        }
+    }
+
+    #[test]
+    fn brick_inner_corner_pocket_resolves_both_adjacent_bricks_cleanly() {
+        let pf = PlayfieldBounds::default_virtual();
+        let paddle = Rect::new(pf.left(), pf.bottom() - 20.0, 40.0, 10.0);
+        let config = BallPhysicsConfig::default();
+
+        // L-shaped 90-degree inner pocket: Brick 0 forms the ceiling, Brick 1 forms the right wall.
+        let mut bricks = vec![
+            Brick::new(BrickKind::SteelGrate, Rect::new(400.0, 200.0, 80.0, 24.0)),
+            Brick::new(BrickKind::SteelGrate, Rect::new(480.0, 224.0, 80.0, 48.0)),
+        ];
+
+        // Fire ball diagonally up-right straight into the inner corner (480, 224).
+        let mut pos = Vec2::new(455.0, 249.0);
+        let mut vel = Vec2::new(400.0, -400.0);
+        let mut anti_stuck = BallAntiStuckState::default();
+
+        let events = step_ball_with_bricks(
+            &mut pos,
+            &mut vel,
+            DEFAULT_BALL_RADIUS,
+            &mut anti_stuck,
+            0.06,
+            &pf,
+            &paddle,
+            &mut bricks,
+            &config,
+        );
+
+        assert_eq!(events.brick_hits.len(), 2, "inner corner must resolve both bounding bricks");
+        assert!(vel.x < 0.0 && vel.y > 0.0, "ball must reverse cleanly out of 90° pocket");
+        assert!((vel.x - (-400.0)).abs() < 1e-2);
+        assert!((vel.y - 400.0).abs() < 1e-2);
+        for brick in &bricks {
+            assert_eq!(circle_vs_rect(pos, DEFAULT_BALL_RADIUS, &brick.bounds), None);
+        }
+    }
+
+    #[test]
+    fn brick_durability_solidity_and_vertical_trap_anti_stuck_work_together() {
+        let pf = PlayfieldBounds::default_virtual();
+        let paddle = Rect::new(pf.left(), pf.bottom() - 20.0, 40.0, 10.0);
+        let config = BallPhysicsConfig::default();
+
+        // 1. Multi-HP durability and post-destruction pass-through.
+        let mut brick_terracotta =
+            Brick::new(BrickKind::Terracotta, Rect::new(400.0, 200.0, 60.0, 20.0));
+        let mut brick_stone =
+            Brick::new(BrickKind::ReinforcedStone, Rect::new(400.0, 200.0, 60.0, 20.0));
+        let mut brick_metal =
+            Brick::new(BrickKind::RivetedMetal, Rect::new(400.0, 200.0, 60.0, 20.0));
+        let mut brick_grate =
+            Brick::new(BrickKind::SteelGrate, Rect::new(400.0, 200.0, 60.0, 20.0));
+
+        assert!(brick_terracotta.apply_hit());
+        assert!(!brick_terracotta.is_alive());
+        assert!(!brick_terracotta.apply_hit());
+
+        assert!(!brick_stone.apply_hit());
+        assert_eq!(brick_stone.hp, 1);
+        assert!(brick_stone.apply_hit());
+        assert!(!brick_stone.is_alive());
+
+        assert!(!brick_metal.apply_hit());
+        assert!(!brick_metal.apply_hit());
+        assert!(brick_metal.apply_hit());
+        assert!(!brick_metal.is_alive());
+
+        for _ in 0..5 {
+            assert!(!brick_grate.apply_hit());
+            assert!(brick_grate.is_alive());
+        }
+
+        // 2. Dead-vertical trap between two indestructible SteelGrate bricks triggers horizontal nudge.
+        let mut grates = vec![
+            Brick::new(BrickKind::SteelGrate, Rect::new(500.0, 180.0, 120.0, 24.0)),
+            Brick::new(BrickKind::SteelGrate, Rect::new(500.0, 260.0, 120.0, 24.0)),
+        ];
+        let mut pos = Vec2::new(560.0, 232.0);
+        let mut vel = Vec2::new(0.0, -500.0);
+        let mut anti_stuck = BallAntiStuckState::default();
+
+        let mut broke_vertical_trap = false;
+        for _ in 0..120 {
+            let ev = step_ball_with_bricks(
+                &mut pos,
+                &mut vel,
+                DEFAULT_BALL_RADIUS,
+                &mut anti_stuck,
+                FIXED_TIMESTEP_DT,
+                &pf,
+                &paddle,
+                &mut grates,
+                &config,
+            );
+            if ev.anti_stuck_triggered {
+                broke_vertical_trap = true;
+                break;
+            }
+        }
+
+        assert!(
+            broke_vertical_trap,
+            "vertical bounce trap between indestructible bricks must break out horizontally"
+        );
+        assert!(
+            vel.x.abs() / vel.length() >= ANTI_STUCK_HORIZONTAL_NUDGE_RATIO - 1e-3,
+            "expected anti-stuck nudge to inject horizontal velocity"
+        );
+    }
+
+    #[test]
+    fn game_state_resolves_ball_brick_collisions_and_updates_sector_progress() {
+        let mut state = GameState::new();
+        state.phase = GamePhase::Playing;
+
+        // Place a terracotta brick directly above a free ascending ball.
+        let target_x = state.playfield.area.center().x;
+        state.bricks = vec![
+            Brick::new(
+                BrickKind::Terracotta,
+                Rect::new(target_x - 40.0, 260.0, 80.0, 24.0),
+            ),
+            Brick::new(
+                BrickKind::ReinforcedStone,
+                Rect::new(target_x + 80.0, 260.0, 80.0, 24.0),
+            ),
+        ];
+        state.balls = vec![Ball::free(
+            Vec2::new(target_x, 340.0),
+            Vec2::new(0.0, -MAX_BALL_SPEED),
+        )];
+
+        assert_eq!(state.sector_progress().total_destructible, 2);
+        assert_eq!(state.sector_progress().destroyed, 0);
+
+        let mut bounced = false;
+        for _ in 0..20 {
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            if state.balls[0].velocity.y > 0.0 {
+                bounced = true;
+                break;
+            }
+        }
+
+        assert!(bounced, "ball should bounce downward after breaking terracotta brick");
+        assert!(!state.bricks[0].is_alive());
+        assert!(state.bricks[1].is_alive());
+        assert_eq!(state.sector_progress().destroyed, 1);
+        assert!((state.sector_progress().ratio() - 0.5).abs() < 1e-5);
     }
 }
