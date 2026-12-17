@@ -7,15 +7,13 @@ pub mod game;
 pub mod levels;
 pub mod physics;
 pub mod powerups;
+#[cfg(feature = "render")]
 pub mod render;
 
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
-
-    use macroquad::camera::Camera;
-    use macroquad::prelude::vec3;
 
     use crate::game::{
         Ball, BallLossOutcome, DEFAULT_GAME_OVER_RESTART_LOCKOUT_SECONDS,
@@ -59,16 +57,6 @@ mod tests {
         PowerUpKind, PowerUpStepOutcome, compute_effective_paddle_width, laser_emitter_xs,
         spawn_laser_volley, spawn_multiball_clones, spawn_powerup_at, step_falling_powerup,
         step_falling_powerups, step_lasers_with_bricks, try_spawn_powerup_from_brick,
-    };
-    use crate::render::{
-        DEFAULT_GRID_CELL_HEIGHT, DEFAULT_GRID_CELL_WIDTH, HUD_COMBO_BOX_HEIGHT,
-        HUD_COMBO_BOX_WIDTH, HUD_INTEGRITY_ICON_WIDTH, HUD_PROGRESS_BAR_WIDTH,
-        OVERLAY_SECTOR_CLEAR_COMPACT_HEIGHT, OVERLAY_SECTOR_CLEAR_PANEL_HEIGHT, OverlayKind,
-        OverlayLineRole, OverlayTone, PickupIconKind, PlayfieldGridConfig, brick_crack_segments,
-        brick_damage_pips, collect_active_module_entries, compute_hud_layout,
-        compute_laser_visual_layout, compute_overlay_layout, compute_paddle_visual_layout,
-        compute_playfield_grid, compute_serve_aim_dots, compute_serving_prompt_layout,
-        create_virtual_camera, pickup_icon_well,
     };
 
     #[test]
@@ -209,36 +197,6 @@ mod tests {
             assert_eq!(vp.screen_to_virtual(Vec2::new(10.0, 10.0)), None);
             assert!(!vp.contains_screen_point(Vec2::new(10.0, 10.0)));
         }
-    }
-
-    #[test]
-    fn virtual_camera_maps_canvas_corners_right_side_up_with_letterboxing() {
-        // Wider window (pillarbox): 1920x720 -> canvas spans x in [320..1600], NDC x in [-2/3..2/3]
-        let wide_vp = VirtualViewport::fit(1920.0, 720.0);
-        let wide_cam = create_virtual_camera(&wide_vp);
-        let wide_mat = wide_cam.matrix();
-
-        let top_left = wide_mat.transform_point3(vec3(0.0, 0.0, 0.0));
-        let bottom_right = wide_mat.transform_point3(vec3(VIRTUAL_WIDTH, VIRTUAL_HEIGHT, 0.0));
-        assert!((top_left.x - (-2.0 / 3.0)).abs() < 1e-4);
-        assert!((top_left.y - 1.0).abs() < 1e-4, "top edge must map to +1 NDC");
-        assert!((bottom_right.x - (2.0 / 3.0)).abs() < 1e-4);
-        assert!(
-            (bottom_right.y - (-1.0)).abs() < 1e-4,
-            "bottom edge must map to -1 NDC"
-        );
-
-        // Taller window (letterbox): 1280x1080 -> canvas spans y in [180..900], NDC y in [-2/3..2/3]
-        let tall_vp = VirtualViewport::fit(1280.0, 1080.0);
-        let tall_cam = create_virtual_camera(&tall_vp);
-        let tall_mat = tall_cam.matrix();
-
-        let top_left = tall_mat.transform_point3(vec3(0.0, 0.0, 0.0));
-        let bottom_right = tall_mat.transform_point3(vec3(VIRTUAL_WIDTH, VIRTUAL_HEIGHT, 0.0));
-        assert!((top_left.x - (-1.0)).abs() < 1e-4);
-        assert!((top_left.y - (2.0 / 3.0)).abs() < 1e-4);
-        assert!((bottom_right.x - 1.0).abs() < 1e-4);
-        assert!((bottom_right.y - (-2.0 / 3.0)).abs() < 1e-4);
     }
 
     #[test]
@@ -4864,6 +4822,64 @@ mod tests {
         assert!(state.last_laser_events.is_empty());
         assert!(state.last_module_outcomes.is_empty());
         assert_eq!(state.score.high_score, best);
+    }
+}
+
+#[cfg(all(test, feature = "render"))]
+mod render_tests {
+    use macroquad::camera::Camera;
+    use macroquad::prelude::vec3;
+
+    use crate::game::{
+        Ball, BallLossOutcome, DEFAULT_GAME_OVER_RESTART_LOCKOUT_SECONDS, FIXED_TIMESTEP_DT,
+        GamePhase, GameState, InputState, IntegrityStatus, LaserBolt, VIRTUAL_HEIGHT,
+        VIRTUAL_WIDTH, VirtualViewport,
+    };
+    use crate::levels::{Brick, BrickKind, SectorCatalog, SectorProgressionConfig};
+    use crate::physics::{PlayfieldBounds, Rect, Vec2};
+    use crate::powerups::{
+        DEFAULT_POWERUP_FALL_SPEED, DEFAULT_POWERUP_HEIGHT, DEFAULT_POWERUP_WIDTH, FallingPowerUp,
+        PowerUpKind,
+    };
+    use crate::render::{
+        DEFAULT_GRID_CELL_HEIGHT, DEFAULT_GRID_CELL_WIDTH, HUD_COMBO_BOX_HEIGHT,
+        HUD_COMBO_BOX_WIDTH, HUD_INTEGRITY_ICON_WIDTH, HUD_PROGRESS_BAR_WIDTH,
+        OVERLAY_SECTOR_CLEAR_COMPACT_HEIGHT, OVERLAY_SECTOR_CLEAR_PANEL_HEIGHT, OverlayKind,
+        OverlayLineRole, OverlayTone, PickupIconKind, PlayfieldGridConfig, brick_crack_segments,
+        brick_damage_pips, collect_active_module_entries, compute_hud_layout,
+        compute_laser_visual_layout, compute_overlay_layout, compute_paddle_visual_layout,
+        compute_playfield_grid, compute_serve_aim_dots, compute_serving_prompt_layout,
+        create_virtual_camera, pickup_icon_well,
+    };
+
+    #[test]
+    fn virtual_camera_maps_canvas_corners_right_side_up_with_letterboxing() {
+        // Wider window (pillarbox): 1920x720 -> canvas spans x in [320..1600], NDC x in [-2/3..2/3]
+        let wide_vp = VirtualViewport::fit(1920.0, 720.0);
+        let wide_cam = create_virtual_camera(&wide_vp);
+        let wide_mat = wide_cam.matrix();
+
+        let top_left = wide_mat.transform_point3(vec3(0.0, 0.0, 0.0));
+        let bottom_right = wide_mat.transform_point3(vec3(VIRTUAL_WIDTH, VIRTUAL_HEIGHT, 0.0));
+        assert!((top_left.x - (-2.0 / 3.0)).abs() < 1e-4);
+        assert!((top_left.y - 1.0).abs() < 1e-4, "top edge must map to +1 NDC");
+        assert!((bottom_right.x - (2.0 / 3.0)).abs() < 1e-4);
+        assert!(
+            (bottom_right.y - (-1.0)).abs() < 1e-4,
+            "bottom edge must map to -1 NDC"
+        );
+
+        // Taller window (letterbox): 1280x1080 -> canvas spans y in [180..900], NDC y in [-2/3..2/3]
+        let tall_vp = VirtualViewport::fit(1280.0, 1080.0);
+        let tall_cam = create_virtual_camera(&tall_vp);
+        let tall_mat = tall_cam.matrix();
+
+        let top_left = tall_mat.transform_point3(vec3(0.0, 0.0, 0.0));
+        let bottom_right = tall_mat.transform_point3(vec3(VIRTUAL_WIDTH, VIRTUAL_HEIGHT, 0.0));
+        assert!((top_left.x - (-1.0)).abs() < 1e-4);
+        assert!((top_left.y - (2.0 / 3.0)).abs() < 1e-4);
+        assert!((bottom_right.x - 1.0).abs() < 1e-4);
+        assert!((bottom_right.y - (-2.0 / 3.0)).abs() < 1e-4);
     }
 
     #[test]

@@ -4,8 +4,20 @@ version = "0.1.0"
 edition = "2024"
 description = "Cross-platform desktop brick-breaker arcade game built with Rust and Macroquad"
 
+[[bin]]
+name = "brickwall_game"
+path = "src/main.rs"
+required-features = ["render"]
+
+[features]
+default = ["render"]
+# Enables Macroquad 2D rendering (`crate::render`) and the desktop binary.
+# Running with `--no-default-features` compiles and tests pure game logic
+# completely decoupled from Macroquad and rendering backends.
+render = ["dep:macroquad"]
+
 [dependencies]
 # Keep dependencies minimal and cross-platform across desktop Linux, Windows, and macOS.
 # Macroquad 0.4 handles native windowing/OpenGL via miniquad (X11/Wayland, Win32, Cocoa)
 # with no C/C++ build-time toolchains or OS-specific crates required in this manifest.
-macroquad = { version = "0.4", default-features = false }
+macroquad = { version = "0.4", default-features = false, optional = true }
