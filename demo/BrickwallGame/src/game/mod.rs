@@ -10,7 +10,10 @@ pub use timestep::{
 pub use viewport::{VIRTUAL_ASPECT_RATIO, VirtualViewport};
 
 use crate::levels::{Brick, SectorDefinition, SectorProgress};
-use crate::physics::{PlayfieldBounds, Rect, Vec2};
+use crate::physics::{
+    BallAntiStuckState, BallPhysicsConfig, BallStepEvents, DEFAULT_BALL_RADIUS, PlayfieldBounds,
+    Rect, Vec2, compute_serve_velocity, step_ball,
+};
 use crate::powerups::{ActiveModules, FallingPowerUp};
 
 /// Canonical virtual canvas width (16:9 desktop aspect ratio).
@@ -144,19 +147,31 @@ pub struct Ball {
     pub velocity: Vec2,
     pub radius: f32,
     pub attached_to_paddle: bool,
+    pub anti_stuck: BallAntiStuckState,
 }
 
 impl Ball {
     pub fn resting_on(paddle: &Paddle) -> Self {
-        let radius = 11.0;
         let mut ball = Self {
             position: Vec2::ZERO,
             velocity: Vec2::ZERO,
-            radius,
+            radius: DEFAULT_BALL_RADIUS,
             attached_to_paddle: true,
+            anti_stuck: BallAntiStuckState::default(),
         };
         ball.sync_to_paddle(paddle);
         ball
+    }
+
+    /// Creates a free (in-play) ball at `position` with initial `velocity`.
+    pub fn free(position: Vec2, velocity: Vec2) -> Self {
+        Self {
+            position,
+            velocity,
+            radius: DEFAULT_BALL_RADIUS,
+            attached_to_paddle: false,
+            anti_stuck: BallAntiStuckState::default(),
+        }
     }
 
     /// Keeps an attached ball centered directly above the paddle's top surface.
@@ -166,6 +181,39 @@ impl Ball {
             paddle.bounds.top() - self.radius - 2.0,
         );
         self.velocity = Vec2::ZERO;
+    }
+
+    /// Detaches the ball from the paddle and launches it upward using paddle motion influence.
+    pub fn launch_from_paddle(&mut self, paddle: &Paddle, config: &BallPhysicsConfig) {
+        self.sync_to_paddle(paddle);
+        self.attached_to_paddle = false;
+        self.anti_stuck.reset_loop_counters();
+        self.velocity = compute_serve_velocity(paddle.velocity_x, paddle.speed, config);
+    }
+
+    /// Advances a free ball by `dt` seconds with wall reflections, hit-offset paddle bounce,
+    /// speed clamping, and anti-stuck safeguards.
+    pub fn step(
+        &mut self,
+        dt: f32,
+        playfield: &PlayfieldBounds,
+        paddle: &Paddle,
+        config: &BallPhysicsConfig,
+    ) -> BallStepEvents {
+        if self.attached_to_paddle {
+            self.sync_to_paddle(paddle);
+            return BallStepEvents::default();
+        }
+        step_ball(
+            &mut self.position,
+            &mut self.velocity,
+            self.radius,
+            &mut self.anti_stuck,
+            dt,
+            playfield,
+            &paddle.bounds,
+            config,
+        )
     }
 }
 
@@ -199,6 +247,7 @@ impl ScoreState {
 pub struct GameState {
     pub phase: GamePhase,
     pub playfield: PlayfieldBounds,
+    pub ball_physics: BallPhysicsConfig,
     pub sector_index: usize,
     pub sector: SectorDefinition,
     pub bricks: Vec<Brick>,
@@ -224,6 +273,7 @@ impl GameState {
         Self {
             phase: GamePhase::Title,
             playfield,
+            ball_physics: BallPhysicsConfig::default(),
             sector_index: 0,
             sector,
             bricks,
@@ -243,6 +293,18 @@ impl GameState {
         SectorProgress::from_bricks(&self.bricks)
     }
 
+    /// Launches every ball currently attached to the paddle and returns how many were launched.
+    pub fn launch_attached_balls(&mut self) -> usize {
+        let mut launched = 0;
+        for ball in &mut self.balls {
+            if ball.attached_to_paddle {
+                ball.launch_from_paddle(&self.paddle, &self.ball_physics);
+                launched += 1;
+            }
+        }
+        launched
+    }
+
     /// Advances the simulation by one fixed step.
     pub fn update(&mut self, dt: f32, input: &InputState) {
         if !dt.is_finite() || dt <= 0.0 {
@@ -258,10 +320,17 @@ impl GameState {
             }
             GamePhase::Serving => {
                 self.update_paddle_and_attached_balls(dt, input);
+                if input.launch_or_fire && self.launch_attached_balls() > 0 {
+                    self.phase = GamePhase::Playing;
+                }
             }
             GamePhase::Playing => {
                 self.active_modules.tick(dt);
                 self.update_paddle_and_attached_balls(dt, input);
+                if input.launch_or_fire {
+                    self.launch_attached_balls();
+                }
+                self.update_free_balls(dt);
             }
             GamePhase::Paused | GamePhase::SectorClear | GamePhase::GameOver => {
                 self.paddle.velocity_x = 0.0;
@@ -274,6 +343,29 @@ impl GameState {
         for ball in &mut self.balls {
             if ball.attached_to_paddle {
                 ball.sync_to_paddle(&self.paddle);
+            }
+        }
+    }
+
+    fn update_free_balls(&mut self, dt: f32) {
+        let mut missed_indices = Vec::new();
+        for (idx, ball) in self.balls.iter_mut().enumerate() {
+            if ball.attached_to_paddle {
+                continue;
+            }
+            let events = ball.step(dt, &self.playfield, &self.paddle, &self.ball_physics);
+            if events.entered_miss_zone {
+                missed_indices.push(idx);
+            }
+        }
+
+        if !missed_indices.is_empty() {
+            for idx in missed_indices.into_iter().rev() {
+                self.balls.remove(idx);
+            }
+            if self.balls.is_empty() {
+                self.balls.push(Ball::resting_on(&self.paddle));
+                self.phase = GamePhase::Serving;
             }
         }
     }

@@ -158,6 +158,17 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
             28.0,
             Color::new(0.98, 0.68, 0.25, 1.0),
         );
+    } else if state.phase == GamePhase::Serving {
+        let prompt = "PRESS SPACE OR CLICK TO LAUNCH";
+        let dims = measure_text(prompt, None, 22, 1.0);
+        let center = area.center();
+        draw_text(
+            prompt,
+            center.x - dims.width * 0.5,
+            center.y + 40.0,
+            22.0,
+            Color::new(0.98, 0.68, 0.25, 0.90),
+        );
     }
 
     // Restore default screen-space camera and mask letterbox/pillarbox margins.

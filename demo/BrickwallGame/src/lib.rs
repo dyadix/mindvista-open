@@ -15,11 +15,20 @@ mod tests {
     use macroquad::prelude::vec3;
 
     use crate::game::{
-        FIXED_TIMESTEP_DT, FixedTimestep, GamePhase, GameState, INITIAL_INTEGRITY, InputLatch,
-        InputState, Paddle, VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, VirtualViewport,
+        Ball, FIXED_TIMESTEP_DT, FixedTimestep, GamePhase, GameState, INITIAL_INTEGRITY,
+        InputLatch, InputState, Paddle, VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT, VIRTUAL_WIDTH,
+        VirtualViewport,
     };
     use crate::levels::{Brick, BrickKind, SectorProgress};
-    use crate::physics::{PlayfieldBounds, PlayfieldWall, Rect, Vec2};
+    use crate::physics::{
+        ANTI_STUCK_HORIZONTAL_NUDGE_RATIO, BallAntiStuckState, BallPhysicsConfig,
+        DEFAULT_BALL_SPEED, DEFAULT_SERVE_ANGLE_DEG, MAX_BALL_SPEED,
+        MAX_CONSECUTIVE_VERTICAL_BOUNCES, MAX_CONSECUTIVE_WALL_BOUNCES,
+        MAX_PADDLE_BOUNCE_ANGLE_DEG, MIN_BALL_SPEED, MIN_VERTICAL_SPEED_RATIO, PlayfieldBounds,
+        PlayfieldWall, Rect, Vec2, circle_vs_rect, clamp_ball_speed,
+        compute_paddle_bounce_velocity, compute_serve_velocity, enforce_min_vertical_velocity,
+        reflect_off_playfield_walls, resolve_ball_paddle_collision, step_ball,
+    };
     use crate::powerups::PowerUpKind;
     use crate::render::create_virtual_camera;
 
@@ -540,5 +549,349 @@ mod tests {
             assert!((state.paddle.bounds.x - before).abs() < 1e-5);
             assert_eq!(state.paddle.velocity_x, 0.0);
         }
+    }
+
+    #[test]
+    fn circle_vs_rect_detects_face_corner_interior_and_ignores_tangent() {
+        let rect = Rect::new(100.0, 200.0, 80.0, 20.0);
+        let r = 10.0;
+
+        // Exact tangent on top edge returns None (no phantom re-collision).
+        assert_eq!(circle_vs_rect(Vec2::new(140.0, 190.0), r, &rect), None);
+
+        // Top face overlap pushes upward.
+        let top_hit = circle_vs_rect(Vec2::new(140.0, 194.0), r, &rect).expect("top hit");
+        assert!((top_hit.normal.x).abs() < 1e-5);
+        assert!((top_hit.normal.y - (-1.0)).abs() < 1e-5);
+        assert!((top_hit.penetration - 4.0).abs() < 1e-5);
+
+        // Top-left corner overlap yields normalized diagonal normal.
+        let corner_hit = circle_vs_rect(Vec2::new(96.0, 197.0), r, &rect).expect("corner hit");
+        assert!((corner_hit.normal.length() - 1.0).abs() < 1e-5);
+        assert!(corner_hit.normal.x < 0.0 && corner_hit.normal.y < 0.0);
+        assert!((corner_hit.penetration - 5.0).abs() < 1e-5);
+
+        // Center inside rect near top edge escapes upward with penetration = dist_to_top + r.
+        let inside_hit = circle_vs_rect(Vec2::new(140.0, 202.0), r, &rect).expect("inside hit");
+        assert_eq!(inside_hit.normal, Vec2::new(0.0, -1.0));
+        assert!((inside_hit.penetration - 12.0).abs() < 1e-5);
+
+        // Degenerate inputs return None safely.
+        assert_eq!(circle_vs_rect(Vec2::new(f32::NAN, 195.0), r, &rect), None);
+        assert_eq!(circle_vs_rect(Vec2::new(140.0, 195.0), 0.0, &rect), None);
+    }
+
+    #[test]
+    fn ball_serve_launches_upward_from_stationary_and_moving_paddle() {
+        let config = BallPhysicsConfig::default();
+
+        // Stationary paddle launches upward at default serve angle and default speed.
+        let stationary = compute_serve_velocity(0.0, 680.0, &config);
+        let expected_angle = DEFAULT_SERVE_ANGLE_DEG.to_radians();
+        assert!((stationary.length() - DEFAULT_BALL_SPEED).abs() < 1e-3);
+        assert!((stationary.x - DEFAULT_BALL_SPEED * expected_angle.sin()).abs() < 1e-3);
+        assert!((stationary.y - (-DEFAULT_BALL_SPEED * expected_angle.cos())).abs() < 1e-3);
+
+        // Moving paddle left biases launch upward-left; moving right biases upward-right.
+        let left_serve = compute_serve_velocity(-680.0, 680.0, &config);
+        let right_serve = compute_serve_velocity(680.0, 680.0, &config);
+        assert!(left_serve.x < 0.0 && left_serve.y < 0.0);
+        assert!(right_serve.x > 0.0 && right_serve.y < 0.0);
+        assert!((left_serve.x + right_serve.x).abs() < 1e-3);
+        assert!((left_serve.y - right_serve.y).abs() < 1e-3);
+        assert!((left_serve.length() - DEFAULT_BALL_SPEED).abs() < 1e-3);
+
+        // GameState transitions Serving -> Playing and detaches ball on launch_or_fire.
+        let mut state = GameState::new();
+        state.phase = GamePhase::Serving;
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                move_left: true,
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Playing);
+        assert!(!state.balls[0].attached_to_paddle);
+        assert!(state.balls[0].velocity.x < 0.0);
+        assert!(state.balls[0].velocity.y < 0.0);
+        assert!((state.balls[0].velocity.length() - DEFAULT_BALL_SPEED).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ball_wall_reflection_handles_left_right_top_and_corner_hits() {
+        let pf = PlayfieldBounds::default_virtual();
+        let config = BallPhysicsConfig::default();
+        let r = 11.0;
+
+        // Left wall hit flips vx positive while preserving downward vy.
+        let (pos, vel, contact, _) = reflect_off_playfield_walls(
+            Vec2::new(pf.left() + 4.0, 300.0),
+            Vec2::new(-300.0, 400.0),
+            r,
+            &pf,
+            &config,
+        );
+        assert!(contact.hit_left.is_some());
+        assert!((pos.x - (pf.left() + r)).abs() < 1e-5);
+        assert!(vel.x > 0.0 && vel.y > 0.0);
+        assert!((vel.length() - 500.0).abs() < 1e-3);
+
+        // Right wall hit flips vx negative.
+        let (pos, vel, contact, _) = reflect_off_playfield_walls(
+            Vec2::new(pf.right() - 3.0, 300.0),
+            Vec2::new(300.0, -400.0),
+            r,
+            &pf,
+            &config,
+        );
+        assert!(contact.hit_right.is_some());
+        assert!((pos.x - (pf.right() - r)).abs() < 1e-5);
+        assert!(vel.x < 0.0 && vel.y < 0.0);
+
+        // Top wall hit flips vy positive (downward).
+        let (pos, vel, contact, _) = reflect_off_playfield_walls(
+            Vec2::new(600.0, pf.top() + 2.0),
+            Vec2::new(300.0, -400.0),
+            r,
+            &pf,
+            &config,
+        );
+        assert!(contact.hit_top.is_some());
+        assert!((pos.y - (pf.top() + r)).abs() < 1e-5);
+        assert!(vel.x > 0.0 && vel.y > 0.0);
+
+        // Simultaneous top-left corner hit flips both axes inward cleanly.
+        let (pos, vel, contact, _) = reflect_off_playfield_walls(
+            Vec2::new(pf.left() + 2.0, pf.top() + 2.0),
+            Vec2::new(-300.0, -400.0),
+            r,
+            &pf,
+            &config,
+        );
+        assert!(contact.hit_left.is_some() && contact.hit_top.is_some());
+        assert!((pos.x - (pf.left() + r)).abs() < 1e-5);
+        assert!((pos.y - (pf.top() + r)).abs() < 1e-5);
+        assert!(vel.x > 0.0 && vel.y > 0.0);
+    }
+
+    #[test]
+    fn paddle_hit_offset_maps_monotonically_to_bounce_angles_and_preserves_speed() {
+        let config = BallPhysicsConfig::default();
+        let speed = 540.0;
+        let max_angle = MAX_PADDLE_BOUNCE_ANGLE_DEG.to_radians();
+
+        let offsets = [-1.0_f32, -0.5, 0.0, 0.5, 1.0];
+        let velocities: Vec<Vec2> = offsets
+            .iter()
+            .map(|&offset| compute_paddle_bounce_velocity(offset, speed, &config))
+            .collect();
+
+        // Speed is preserved and every bounce travels upward.
+        for vel in &velocities {
+            assert!((vel.length() - speed).abs() < 1e-3);
+            assert!(vel.y < 0.0);
+        }
+
+        // Horizontal component increases strictly monotonically from left edge to right edge.
+        for pair in velocities.windows(2) {
+            assert!(pair[0].x < pair[1].x);
+        }
+
+        // Exact center hit goes straight up; extreme edges match ±max_paddle_bounce_angle.
+        assert!(velocities[2].x.abs() < 1e-4);
+        assert!((velocities[2].y - (-speed)).abs() < 1e-3);
+        assert!((velocities[0].x - (-speed * max_angle.sin())).abs() < 1e-3);
+        assert!((velocities[0].y - (-speed * max_angle.cos())).abs() < 1e-3);
+        assert!((velocities[4].x - (speed * max_angle.sin())).abs() < 1e-3);
+        assert!((velocities[4].y - (-speed * max_angle.cos())).abs() < 1e-3);
+
+        // Full stepped ball collision against right half of paddle snaps above top edge and bounces up-right.
+        let pf = PlayfieldBounds::default_virtual();
+        let paddle = Paddle::centered_in(&pf);
+        let hit_x = paddle.bounds.center().x + paddle.bounds.width * 0.25;
+        let mut ball = Ball::free(
+            Vec2::new(hit_x, paddle.bounds.top() - 25.0),
+            Vec2::new(0.0, 500.0),
+        );
+        let events = ball.step(0.05, &pf, &paddle, &config);
+        assert!(events.hit_paddle);
+        assert!(ball.velocity.x > 0.0 && ball.velocity.y < 0.0);
+        assert!(ball.position.y <= paddle.bounds.top() - ball.radius + 1e-3);
+        assert!((ball.velocity.length() - 500.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ball_speed_clamping_bounds_extremes_and_recovers_degenerate_velocities() {
+        let config = BallPhysicsConfig::default();
+
+        // Below minimum speed scales up to MIN_BALL_SPEED preserving direction.
+        let slow = clamp_ball_speed(Vec2::new(30.0, 40.0), &config);
+        assert!((slow.length() - MIN_BALL_SPEED).abs() < 1e-3);
+        assert!((slow.normalized().x - 0.6).abs() < 1e-4);
+        assert!((slow.normalized().y - 0.8).abs() < 1e-4);
+
+        // Above maximum speed scales down to MAX_BALL_SPEED preserving direction.
+        let fast = clamp_ball_speed(Vec2::new(-1200.0, 1600.0), &config);
+        assert!((fast.length() - MAX_BALL_SPEED).abs() < 1e-3);
+        assert!((fast.normalized().x - (-0.6)).abs() < 1e-4);
+        assert!((fast.normalized().y - 0.8).abs() < 1e-4);
+
+        // Zero and non-finite velocities recover safely without NaN/freezing.
+        for bad in [
+            Vec2::ZERO,
+            Vec2::new(f32::NAN, 100.0),
+            Vec2::new(f32::INFINITY, -200.0),
+        ] {
+            let recovered = clamp_ball_speed(bad, &config);
+            assert!(recovered.is_finite());
+            assert!(recovered.length() >= MIN_BALL_SPEED - 1e-3);
+            assert!(recovered.length() <= MAX_BALL_SPEED + 1e-3);
+            assert!(recovered.y < 0.0);
+        }
+    }
+
+    #[test]
+    fn anti_stuck_prevents_horizontal_wall_loops_vertical_loops_and_wall_paddle_pinch() {
+        let pf = PlayfieldBounds::default_virtual();
+        let config = BallPhysicsConfig::default();
+
+        // 1. Near-horizontal velocity is immediately lifted to >= MIN_VERTICAL_SPEED_RATIO.
+        let (lifted, adjusted) = enforce_min_vertical_velocity(Vec2::new(500.0, 0.0), &config);
+        assert!(adjusted);
+        assert!((lifted.length() - 500.0).abs() < 1e-3);
+        assert!(lifted.y.abs() / lifted.length() >= MIN_VERTICAL_SPEED_RATIO - 1e-4);
+        assert!(lifted.x > 0.0);
+
+        // 2. Repeated wall-only bounces trigger anti-stuck break steering decisively downward.
+        let shallow_config = BallPhysicsConfig {
+            min_vertical_ratio: 0.01,
+            max_consecutive_wall_bounces: MAX_CONSECUTIVE_WALL_BOUNCES,
+            ..BallPhysicsConfig::default()
+        };
+        let mut pos = Vec2::new(pf.area.center().x, pf.top() + 80.0);
+        let mut vel = Vec2::new(600.0, -10.0);
+        let mut anti_stuck = BallAntiStuckState::default();
+        let paddle_out_of_way = Rect::new(pf.left(), pf.bottom() - 20.0, 40.0, 10.0);
+
+        let mut broke_wall_loop = false;
+        for _ in 0..650 {
+            let ev = step_ball(
+                &mut pos,
+                &mut vel,
+                11.0,
+                &mut anti_stuck,
+                FIXED_TIMESTEP_DT,
+                &pf,
+                &paddle_out_of_way,
+                &shallow_config,
+            );
+            if ev.anti_stuck_triggered && vel.y > 0.0 {
+                broke_wall_loop = true;
+                break;
+            }
+        }
+        assert!(broke_wall_loop, "expected wall-only loop breaker to trigger");
+        assert!(vel.y / vel.length() >= 0.34);
+        assert!(anti_stuck.total_nudges >= 1);
+
+        // 3. Repeated dead-vertical bounces between ceiling and paddle center break out horizontally.
+        let paddle = Paddle::centered_in(&pf);
+        let mut vertical_ball = Ball::free(
+            Vec2::new(paddle.center_x(), paddle.bounds.top() - 40.0),
+            Vec2::new(0.0, 500.0),
+        );
+        // First bounce off exact paddle center goes straight up (count = 1).
+        let first_bounce = vertical_ball.step(0.10, &pf, &paddle, &config);
+        assert!(first_bounce.hit_paddle);
+        assert!(vertical_ball.velocity.x.abs() < 1e-3);
+        assert!(vertical_ball.velocity.y < 0.0);
+        assert_eq!(vertical_ball.anti_stuck.consecutive_vertical_bounces, 1);
+
+        // Continue simulating straight up to ceiling (count = 2) and back to paddle center (count = 3 -> nudge!).
+        let mut vertical_nudged = false;
+        for _ in 0..300 {
+            let ev = vertical_ball.step(FIXED_TIMESTEP_DT, &pf, &paddle, &config);
+            if ev.anti_stuck_triggered {
+                vertical_nudged = true;
+                break;
+            }
+        }
+        assert!(
+            vertical_nudged,
+            "expected dead-vertical loop to trigger horizontal nudge after {} bounces",
+            MAX_CONSECUTIVE_VERTICAL_BOUNCES
+        );
+        assert!(
+            vertical_ball.velocity.x.abs() / vertical_ball.velocity.length()
+                >= ANTI_STUCK_HORIZONTAL_NUDGE_RATIO - 1e-3
+        );
+
+        // 4. Wall-paddle pinch: paddle flush against left wall, ball squeezed at left edge escapes upward.
+        let mut pinned_paddle = Paddle::centered_in(&pf);
+        pinned_paddle.bounds.x = pf.left();
+        let (escaped_pos, escaped_vel, is_top) = resolve_ball_paddle_collision(
+            Vec2::new(pf.left() + 6.0, pinned_paddle.bounds.bottom() - 4.0),
+            Vec2::new(-300.0, 300.0),
+            11.0,
+            &pinned_paddle.bounds,
+            &pf,
+            &config,
+        )
+        .expect("pinch should resolve");
+        assert!(is_top);
+        assert!(escaped_pos.x >= pf.left() + 11.0 - 1e-4);
+        assert!(escaped_pos.y <= pinned_paddle.bounds.top() - 11.0 + 1e-4);
+        assert!(escaped_vel.x > 0.0 && escaped_vel.y < 0.0);
+    }
+
+    #[test]
+    fn game_state_serves_bounces_and_reserves_after_bottom_miss() {
+        let mut state = GameState::new();
+
+        // Title -> Serving -> Playing.
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Serving);
+
+        state.update(
+            FIXED_TIMESTEP_DT,
+            &InputState {
+                launch_or_fire: true,
+                ..InputState::default()
+            },
+        );
+        assert_eq!(state.phase, GamePhase::Playing);
+        assert!(!state.balls[0].attached_to_paddle);
+
+        // Move paddle far to the left edge so the ball misses after rebounding off the top wall.
+        let mut returned_to_serving = false;
+        for _ in 0..400 {
+            state.update(
+                FIXED_TIMESTEP_DT,
+                &InputState {
+                    pointer_x: Some(state.playfield.left()),
+                    ..InputState::default()
+                },
+            );
+            if state.phase == GamePhase::Serving {
+                returned_to_serving = true;
+                break;
+            }
+        }
+
+        assert!(
+            returned_to_serving,
+            "missed ball should re-serve a new attached ball in Serving phase"
+        );
+        assert_eq!(state.balls.len(), 1);
+        assert!(state.balls[0].attached_to_paddle);
+        assert!((state.balls[0].position.x - state.paddle.center_x()).abs() < 1e-4);
     }
 }

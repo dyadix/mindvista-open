@@ -1,7 +1,21 @@
-//! Pure 2D physics primitives, playfield bounds, and collision contracts.
+//! Pure 2D physics primitives, playfield bounds, ball kinematics, and collision contracts.
 //!
 //! Kept independent of rendering and windowing APIs so simulation logic can be
 //! unit-tested headlessly across Linux, Windows, and macOS.
+
+pub mod ball;
+
+pub use ball::{
+    ANTI_STUCK_HORIZONTAL_NUDGE_RATIO, BallAntiStuckState, BallPhysicsConfig, BallStepEvents,
+    DEFAULT_BALL_RADIUS, DEFAULT_BALL_SPEED, DEFAULT_SERVE_ANGLE_DEG, MAX_BALL_SPEED,
+    MAX_CONSECUTIVE_VERTICAL_BOUNCES, MAX_CONSECUTIVE_WALL_BOUNCES, MAX_PADDLE_BOUNCE_ANGLE_DEG,
+    MAX_SERVE_ANGLE_DEG, MIN_BALL_SPEED, MIN_HORIZONTAL_SPEED_RATIO, MIN_SERVE_ANGLE_DEG,
+    MIN_VERTICAL_SPEED_RATIO, clamp_ball_speed, compute_paddle_bounce_velocity,
+    compute_serve_velocity, enforce_min_vertical_velocity, reflect_off_playfield_walls,
+    resolve_ball_paddle_collision, step_ball,
+};
+
+use std::ops::{Add, Mul, Neg, Sub};
 
 /// 2D vector in virtual playfield coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -17,17 +31,61 @@ impl Vec2 {
         Self { x, y }
     }
 
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+
+    pub fn length_squared(self) -> f32 {
+        self.x * self.x + self.y * self.y
+    }
+
     pub fn length(self) -> f32 {
-        (self.x * self.x + self.y * self.y).sqrt()
+        self.length_squared().sqrt()
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y
     }
 
     pub fn normalized(self) -> Self {
         let len = self.length();
-        if len > f32::EPSILON {
+        if len.is_finite() && len > f32::EPSILON {
             Self::new(self.x / len, self.y / len)
         } else {
             Self::ZERO
         }
+    }
+}
+
+impl Add for Vec2 {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self::Output {
+        Self::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+
+impl Sub for Vec2 {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self::Output {
+        Self::new(self.x - rhs.x, self.y - rhs.y)
+    }
+}
+
+impl Mul<f32> for Vec2 {
+    type Output = Self;
+
+    fn mul(self, rhs: f32) -> Self::Output {
+        Self::new(self.x * rhs, self.y * rhs)
+    }
+}
+
+impl Neg for Vec2 {
+    type Output = Self;
+
+    fn neg(self) -> Self::Output {
+        Self::new(-self.x, -self.y)
     }
 }
 
@@ -107,6 +165,67 @@ impl PlayfieldWall {
 pub struct CollisionHit {
     pub normal: Vec2,
     pub penetration: f32,
+}
+
+/// Checks overlap between a circle (`center`, `radius`) and an axis-aligned rectangle `rect`.
+///
+/// Returns `Some(CollisionHit)` with a unit normal pointing from `rect` toward `center`
+/// and positive penetration depth when strictly overlapping (tangent contact returns `None`).
+pub fn circle_vs_rect(center: Vec2, radius: f32, rect: &Rect) -> Option<CollisionHit> {
+    if !center.is_finite()
+        || !radius.is_finite()
+        || radius <= 0.0
+        || !rect.x.is_finite()
+        || !rect.y.is_finite()
+        || !rect.width.is_finite()
+        || !rect.height.is_finite()
+        || rect.width <= 0.0
+        || rect.height <= 0.0
+    {
+        return None;
+    }
+
+    let closest_x = center.x.clamp(rect.left(), rect.right());
+    let closest_y = center.y.clamp(rect.top(), rect.bottom());
+    let dx = center.x - closest_x;
+    let dy = center.y - closest_y;
+    let dist_sq = dx * dx + dy * dy;
+    let r_sq = radius * radius;
+
+    if dist_sq >= r_sq {
+        return None;
+    }
+
+    if dist_sq > f32::EPSILON * f32::EPSILON {
+        let dist = dist_sq.sqrt();
+        Some(CollisionHit {
+            normal: Vec2::new(dx / dist, dy / dist),
+            penetration: radius - dist,
+        })
+    } else {
+        // Circle center lies inside or on the boundary of the rectangle; push out along
+        // the shallowest escape edge (preferring top when tied).
+        let pen_top = (center.y - rect.top()).abs();
+        let pen_bottom = (rect.bottom() - center.y).abs();
+        let pen_left = (center.x - rect.left()).abs();
+        let pen_right = (rect.right() - center.x).abs();
+
+        let min_pen = pen_top.min(pen_bottom).min(pen_left).min(pen_right);
+        let normal = if (min_pen - pen_top).abs() <= f32::EPSILON {
+            Vec2::new(0.0, -1.0)
+        } else if (min_pen - pen_bottom).abs() <= f32::EPSILON {
+            Vec2::new(0.0, 1.0)
+        } else if (min_pen - pen_left).abs() <= f32::EPSILON {
+            Vec2::new(-1.0, 0.0)
+        } else {
+            Vec2::new(1.0, 0.0)
+        };
+
+        Some(CollisionHit {
+            normal,
+            penetration: min_pen + radius,
+        })
+    }
 }
 
 /// Outcome of checking a circular entity (such as a ball) against the bounded playfield
