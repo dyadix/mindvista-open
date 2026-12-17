@@ -5,6 +5,7 @@
     "mid": "00000000",
     "title": "Brickwall Game",
     "type": "Project",
+    "status": "InProgress",
     "children": [
       {
         "node1": {
@@ -83,6 +84,7 @@
           "mid": "0000000c",
           "title": "Project scaffolding \u0026 cross-platform Macroquad setup",
           "type": "Step",
+          "status": "Ready",
           "crafted_by": "agent",
           "children": [
             {
@@ -90,18 +92,21 @@
                 "mid": "0000000d",
                 "title": "Initialize Cargo project with Macroquad dependency and modular structure (game state, physics, levels, power-ups, rendering/HUD)",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node2": {
                 "mid": "0000000e",
                 "title": "Set up virtual 16:9 playfield coordinate system with aspect-ratio letterboxing and fixed-timestep simulation loop",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node3": {
                 "mid": "0000000f",
                 "title": "Verify native Macroquad window startup and keep dependencies compatible across Linux, Windows, macOS",
-                "type": "Task"
+                "type": "Task",
+                "status": "Ready"
               }
             }
           ]
@@ -110,6 +115,7 @@
           "mid": "00000010",
           "title": "Core gameplay mechanics: playfield, paddle, ball \u0026 collisions",
           "type": "Step",
+          "status": "Ready",
           "crafted_by": "agent",
           "children": [
             {
@@ -117,18 +123,21 @@
                 "mid": "00000011",
                 "title": "Implement bounded playfield walls (left, right, top, bottom miss zone) and responsive paddle control (keyboard and mouse/pointer)",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node2": {
                 "mid": "00000012",
                 "title": "Implement ball serve/launch from paddle, wall reflection, hit-offset paddle bounce angles, speed clamping, and anti-stuck safeguards",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node3": {
                 "mid": "00000013",
                 "title": "Implement sub-stepped circle-vs-AABB collision detection and resolution against bricks to avoid high-speed tunneling",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
@@ -138,6 +147,7 @@
           "mid": "00000014",
           "title": "Brick types, staggered wall layout \u0026 sector progression",
           "type": "Step",
+          "status": "Ready",
           "crafted_by": "agent",
           "children": [
             {
@@ -145,18 +155,21 @@
                 "mid": "00000015",
                 "title": "Define brick types based on Screenshot.jpeg (standard terracotta 1-HP, reinforced stone multi-HP with cracked state, riveted metal high-HP, indestructible steel grate)",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node2": {
                 "mid": "00000016",
                 "title": "Implement staggered running-bond brick wall layout and data-driven sector/level definitions (starting with SECTOR 03-B // BRICK FABRICATION style layouts)",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node3": {
                 "mid": "00000017",
                 "title": "Track destructible brick progress percentage and handle sector clear / next-level transitions",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
@@ -166,6 +179,7 @@
           "mid": "00000018",
           "title": "Scoring, combo multiplier, system integrity \u0026 game states",
           "type": "Step",
+          "status": "Ready",
           "crafted_by": "agent",
           "children": [
             {
@@ -173,18 +187,21 @@
                 "mid": "00000019",
                 "title": "Implement brick point values, combo multiplier (COMBO xN) on consecutive hits, and cross-platform high-score persistence",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node2": {
                 "mid": "0000001a",
                 "title": "Implement System Integrity lives counter (3 lives, ball-loss reset, game-over trigger)",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node3": {
                 "mid": "0000001b",
                 "title": "Implement game state machine: Title/Start, Serving, Playing, Paused, Sector Clear, and Game Over with restart",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
@@ -194,6 +211,7 @@
           "mid": "0000001c",
           "title": "Falling power-ups \u0026 active paddle modules",
           "type": "Step",
+          "status": "Ready",
           "crafted_by": "agent",
           "children": [
             {
@@ -201,12 +219,14 @@
                 "mid": "0000001d",
                 "title": "Implement power-up drop spawning from broken bricks, falling motion, and paddle collection",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node2": {
                 "mid": "0000001e",
                 "title": "Implement timed/stacked module effects (OVERSIZED [BEAM] wider paddle, LASER [EXT] paddle blaster, bonus score/multiplier, multi-ball or integrity repair)",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
@@ -216,6 +236,7 @@
           "mid": "0000001f",
           "title": "Simplified initial UI \u0026 HUD rendering",
           "type": "Step",
+          "status": "Ready",
           "crafted_by": "agent",
           "children": [
             {
@@ -223,18 +244,21 @@
                 "mid": "00000020",
                 "title": "Render playfield grid, staggered color-coded bricks with simple damage cues, paddle, ball, lasers, and pickup icons using Macroquad 2D primitives",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node2": {
                 "mid": "00000021",
                 "title": "Render HUD matching Screenshot.jpeg layout: Score \u0026 High Score (top-left), Sector title \u0026 progress bar (top-center), System Integrity icons (top-right), Combo box (right), and Active Modules bar (bottom-right)",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node3": {
                 "mid": "00000022",
                 "title": "Render clean minimal overlays for Title/Start, Pause, Sector Clear, and Game Over screens",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
@@ -244,6 +268,7 @@
           "mid": "00000023",
           "title": "Automated tests \u0026 cross-platform verification",
           "type": "Step",
+          "status": "Ready",
           "crafted_by": "agent",
           "children": [
             {
@@ -251,12 +276,25 @@
                 "mid": "00000024",
                 "title": "Write unit tests for pure game logic (collisions, brick durability, scoring/combo, power-up timers, level parsing) decoupled from rendering",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node2": {
                 "mid": "00000025",
                 "title": "Verify desktop build/run, document cross-platform build instructions (Linux/Windows/macOS), and check window resizing behavior",
-                "type": "Task"
+                "type": "Task",
+                "status": "Ready",
+                "children": [
+                  {
+                    "node1": {
+                      "mid": "0000002f",
+                      "title": "Cross-platform build, run, controls, and resizing documentation (`README.md`)",
+                      "type": "Data",
+                      "link": "file:README.md",
+                      "crafted_by": "agent"
+                    }
+                  }
+                ]
               }
             }
           ]
@@ -308,6 +346,11 @@
         "node16": {
           "mid": "0000002d",
           "title": "Commit every task\u0027s changes with the message:\n```\n[\u003cmid\u003e] \u003cTask name\u003e\n\n\u003cShort description\u003e\n```",
+          "type": "Requirement"
+        },
+        "node17": {
+          "mid": "0000002e",
+          "title": "Add any new files to version control",
           "type": "Requirement"
         }
       }
