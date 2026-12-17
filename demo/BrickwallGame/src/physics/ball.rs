@@ -159,6 +159,15 @@ impl BallAntiStuckState {
     }
 }
 
+/// Chronological scoring-relevant contact recorded during a ball simulation step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BallContactEvent {
+    /// Ball rebounded off the player paddle.
+    Paddle,
+    /// Ball impacted brick `brick_index`; `destroyed` is `true` if that hit broke it.
+    Brick { brick_index: usize, destroyed: bool },
+}
+
 /// Summary of collision and safeguard events generated while stepping a ball.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BallStepEvents {
@@ -169,6 +178,8 @@ pub struct BallStepEvents {
     pub hit_top_wall: bool,
     pub hit_paddle: bool,
     pub brick_hits: Vec<BrickCollisionEvent>,
+    /// Exact chronological order of paddle and brick contacts across all substeps.
+    pub contact_sequence: Vec<BallContactEvent>,
     pub anti_stuck_triggered: bool,
     pub entered_miss_zone: bool,
 }
@@ -664,6 +675,7 @@ pub fn step_ball_with_bricks<B: BrickCollider>(
         *position = resolved_pos;
         *velocity = bounced_vel;
         events.hit_paddle = true;
+        events.contact_sequence.push(BallContactEvent::Paddle);
         if handle_paddle_anti_stuck(*position, velocity, playfield, anti_stuck, config) {
             events.anti_stuck_triggered = true;
         }
@@ -707,6 +719,7 @@ pub fn step_ball_with_bricks<B: BrickCollider>(
             *position = resolved_pos;
             *velocity = bounced_vel;
             events.hit_paddle = true;
+            events.contact_sequence.push(BallContactEvent::Paddle);
             if handle_paddle_anti_stuck(*position, velocity, playfield, anti_stuck, config) {
                 events.anti_stuck_triggered = true;
             }
@@ -720,6 +733,12 @@ pub fn step_ball_with_bricks<B: BrickCollider>(
             let brick_outcome = resolve_ball_bricks_substep(
                 position, velocity, r, bricks, playfield, anti_stuck, config,
             );
+            for brick_hit in &brick_outcome.brick_hits {
+                events.contact_sequence.push(BallContactEvent::Brick {
+                    brick_index: brick_hit.brick_index,
+                    destroyed: brick_hit.destroyed,
+                });
+            }
             events.brick_hits.extend(brick_outcome.brick_hits);
             events.anti_stuck_triggered |= brick_outcome.anti_stuck_triggered;
             for wall_contact in brick_outcome.secondary_wall_contacts {

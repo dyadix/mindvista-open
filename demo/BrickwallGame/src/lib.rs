@@ -11,13 +11,19 @@ pub mod render;
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
     use macroquad::camera::Camera;
     use macroquad::prelude::vec3;
 
     use crate::game::{
-        Ball, FIXED_TIMESTEP_DT, FixedTimestep, GamePhase, GameState, INITIAL_INTEGRITY,
-        InputLatch, InputState, LaserBolt, Paddle, VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT,
-        VIRTUAL_WIDTH, VirtualViewport,
+        Ball, DEFAULT_MAX_COMBO_MULTIPLIER, DesktopPlatform, FIXED_TIMESTEP_DT, FixedTimestep,
+        GamePhase, GameState, HIGH_SCORE_FILENAME, HighScoreError, HighScoreStore,
+        INITIAL_INTEGRITY, InputLatch, InputState, LaserBolt, Paddle, ScoreState, ScoringConfig,
+        VIRTUAL_ASPECT_RATIO, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, VirtualViewport,
+        brick_hit_base_points, format_score, parse_high_score, resolve_high_score_path_for,
+        serialize_high_score,
     };
     use crate::levels::{
         Brick, BrickDamageState, BrickDurability, BrickHitOutcome, BrickKind, BrickSurfaceDetail,
@@ -2149,8 +2155,9 @@ mod tests {
         assert!(state.lasers.is_empty());
         assert!(state.falling_powerups.is_empty());
         assert!(state.active_modules.modules.is_empty());
-        assert_eq!(state.score.score, 12_500);
+        assert_eq!(state.score.score, 12_500 + BrickKind::Terracotta.base_points());
         assert_eq!(state.score.high_score, 50_000);
+        assert_eq!(state.score.combo_multiplier, 1);
         assert_eq!(state.integrity, 2);
     }
 
@@ -2292,5 +2299,426 @@ mod tests {
         );
         assert_eq!(state.phase, GamePhase::SectorClear);
         assert_eq!(state.sector_index, 3);
+    }
+
+    #[test]
+    fn brick_point_values_and_hit_outcomes_score_all_archetypes_accurately() {
+        assert_eq!(brick_hit_base_points(BrickKind::Terracotta, true), 100);
+        assert_eq!(brick_hit_base_points(BrickKind::Terracotta, false), 0);
+        assert_eq!(brick_hit_base_points(BrickKind::ReinforcedStone, false), 25);
+        assert_eq!(brick_hit_base_points(BrickKind::ReinforcedStone, true), 200);
+        assert_eq!(brick_hit_base_points(BrickKind::RivetedMetal, false), 50);
+        assert_eq!(brick_hit_base_points(BrickKind::RivetedMetal, true), 500);
+        assert_eq!(brick_hit_base_points(BrickKind::SteelGrate, false), 0);
+        assert_eq!(brick_hit_base_points(BrickKind::SteelGrate, true), 0);
+
+        // Verify Brick::hit() outcomes feed cleanly into ScoreState::record_brick_outcome.
+        let mut score = ScoreState::new();
+        let mut stone = Brick::new(BrickKind::ReinforcedStone, Rect::new(0.0, 0.0, 64.0, 24.0));
+        let chip = score.record_brick_outcome(stone.kind, stone.hit());
+        assert_eq!(chip.base_points, 25);
+        assert_eq!(chip.multiplier, 1);
+        assert_eq!(chip.awarded_points, 25);
+        assert_eq!(score.bricks_destroyed, 0);
+
+        let broken = score.record_brick_outcome(stone.kind, stone.hit());
+        assert_eq!(broken.base_points, 200);
+        assert_eq!(broken.multiplier, 2);
+        assert_eq!(broken.awarded_points, 400);
+        assert_eq!(score.score, 425);
+        assert_eq!(score.bricks_destroyed, 1);
+
+        // Deflected indestructible brick and Ignored already-broken brick yield 0 and preserve combo.
+        let mut grate = Brick::new(BrickKind::SteelGrate, Rect::new(64.0, 0.0, 64.0, 24.0));
+        let deflected = score.record_brick_outcome(grate.kind, grate.hit());
+        assert_eq!(deflected.awarded_points, 0);
+        assert_eq!(score.combo_multiplier, 2);
+
+        let ignored = score.record_brick_outcome(stone.kind, stone.hit());
+        assert_eq!(ignored.awarded_points, 0);
+        assert_eq!(score.combo_multiplier, 2);
+        assert_eq!(score.score, 425);
+    }
+
+    #[test]
+    fn combo_multiplier_scales_on_consecutive_hits_caps_and_resets_cleanly() {
+        let mut score = ScoreState::with_high_score(1_000);
+        assert!(!score.is_combo_active());
+        assert!(!score.has_unsaved_high_score());
+
+        // Consecutive destructible hits climb x1 -> x2 -> x3 -> x4 -> x5 -> x6 -> ... -> x10 (capped).
+        let expected_multipliers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10];
+        let mut running_total = 0u32;
+        for (idx, &expected_mult) in expected_multipliers.iter().enumerate() {
+            let award = score.record_brick_hit(BrickKind::Terracotta, true);
+            assert_eq!(award.consecutive_hits, (idx + 1) as u32);
+            assert_eq!(award.multiplier, expected_mult);
+            assert_eq!(award.awarded_points, 100 * expected_mult);
+            running_total += award.awarded_points;
+            assert_eq!(score.score, running_total);
+            assert_eq!(score.combo_multiplier, expected_mult);
+        }
+        assert!(score.is_combo_active());
+        assert_eq!(score.max_combo_reached, DEFAULT_MAX_COMBO_MULTIPLIER);
+        assert_eq!(score.high_score, running_total);
+        assert!(score.has_unsaved_high_score());
+
+        // Indestructible deflection preserves combo by default.
+        let deflect = score.record_brick_hit(BrickKind::SteelGrate, false);
+        assert_eq!(deflect.awarded_points, 0);
+        assert_eq!(score.combo_multiplier, DEFAULT_MAX_COMBO_MULTIPLIER);
+
+        // Paddle hit resets combo back to x1 while preserving score and high score.
+        score.on_paddle_hit();
+        assert_eq!(score.combo_multiplier, 1);
+        assert_eq!(score.consecutive_hits, 0);
+        assert!(!score.is_combo_active());
+        assert_eq!(score.score, running_total);
+
+        // Next brick hit starts fresh at x1, followed by x2, then ball loss resets combo.
+        let metal_chip = score.record_brick_hit(BrickKind::RivetedMetal, false);
+        assert_eq!(metal_chip.multiplier, 1);
+        assert_eq!(metal_chip.awarded_points, 50);
+        let metal_break = score.record_brick_hit(BrickKind::RivetedMetal, true);
+        assert_eq!(metal_break.multiplier, 2);
+        assert_eq!(metal_break.awarded_points, 1_000);
+        score.on_ball_lost();
+        assert_eq!(score.combo_multiplier, 1);
+        assert_eq!(score.consecutive_hits, 0);
+
+        // Bonus points support both unscaled and combo-scaled awards without overflow.
+        let _ = score.record_brick_hit(BrickKind::Terracotta, true); // x1
+        let _ = score.record_brick_hit(BrickKind::Terracotta, true); // x2
+        let bonus = score.award_bonus_points(250, true);
+        assert_eq!(bonus.multiplier, 2);
+        assert_eq!(bonus.awarded_points, 500);
+
+        let best_before_reset = score.high_score;
+        score.reset_for_new_run();
+        assert_eq!(score.score, 0);
+        assert_eq!(score.combo_multiplier, 1);
+        assert_eq!(score.consecutive_hits, 0);
+        assert_eq!(score.bricks_destroyed, 0);
+        assert_eq!(score.high_score, best_before_reset);
+
+        // Custom ScoringConfig: 2 hits per step, max x4, preserve on paddle, reset on indestructible.
+        let custom_cfg = ScoringConfig {
+            max_combo_multiplier: 4,
+            hits_per_combo_step: 2,
+            reset_combo_on_paddle_hit: false,
+            reset_combo_on_indestructible_hit: true,
+        };
+        assert_eq!(custom_cfg.multiplier_for_streak(0), 1);
+        assert_eq!(custom_cfg.multiplier_for_streak(1), 1);
+        assert_eq!(custom_cfg.multiplier_for_streak(2), 1);
+        assert_eq!(custom_cfg.multiplier_for_streak(3), 2);
+        assert_eq!(custom_cfg.multiplier_for_streak(5), 3);
+        assert_eq!(custom_cfg.multiplier_for_streak(7), 4);
+        assert_eq!(custom_cfg.multiplier_for_streak(20), 4);
+
+        let mut custom_score = ScoreState::with_config(custom_cfg, 0);
+        for _ in 0..3 {
+            custom_score.record_brick_hit(BrickKind::Terracotta, true);
+        }
+        assert_eq!(custom_score.combo_multiplier, 2);
+        custom_score.on_paddle_hit();
+        assert_eq!(custom_score.combo_multiplier, 2);
+        custom_score.record_brick_hit(BrickKind::SteelGrate, false);
+        assert_eq!(custom_score.combo_multiplier, 1);
+
+        // Score HUD formatting matches Screenshot.jpeg comma-grouped 6-digit style.
+        assert_eq!(format_score(0), "000,000");
+        assert_eq!(format_score(42_850), "042,850");
+        assert_eq!(format_score(150_000), "150,000");
+        assert_eq!(format_score(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn high_score_path_resolution_matches_linux_macos_and_windows_conventions() {
+        // Linux: absolute XDG_DATA_HOME takes priority.
+        let linux_xdg = resolve_high_score_path_for(DesktopPlatform::Linux, |k| match k {
+            "XDG_DATA_HOME" => Some(OsString::from("/custom/xdg")),
+            "HOME" => Some(OsString::from("/home/pilot")),
+            _ => None,
+        });
+        assert_eq!(
+            linux_xdg,
+            Some(PathBuf::from("/custom/xdg/brickwall-game").join(HIGH_SCORE_FILENAME))
+        );
+
+        // Linux: relative XDG_DATA_HOME is ignored per XDG spec, falling back to $HOME/.local/share.
+        let linux_home = resolve_high_score_path_for(DesktopPlatform::Linux, |k| match k {
+            "XDG_DATA_HOME" => Some(OsString::from("relative/path")),
+            "HOME" => Some(OsString::from("/home/pilot")),
+            _ => None,
+        });
+        assert_eq!(
+            linux_home,
+            Some(PathBuf::from("/home/pilot/.local/share/brickwall-game").join(HIGH_SCORE_FILENAME))
+        );
+
+        // macOS: $HOME/Library/Application Support/BrickwallGame/high_score.dat.
+        let macos = resolve_high_score_path_for(DesktopPlatform::MacOs, |k| match k {
+            "HOME" => Some(OsString::from("/Users/pilot")),
+            _ => None,
+        });
+        assert_eq!(
+            macos,
+            Some(
+                PathBuf::from("/Users/pilot/Library/Application Support/BrickwallGame")
+                    .join(HIGH_SCORE_FILENAME)
+            )
+        );
+
+        // Windows: LOCALAPPDATA -> APPDATA -> USERPROFILE/AppData/Local fallback chain.
+        let win_local = resolve_high_score_path_for(DesktopPlatform::Windows, |k| match k {
+            "LOCALAPPDATA" => Some(OsString::from("C:/Users/Pilot/AppData/Local")),
+            "APPDATA" => Some(OsString::from("C:/Users/Pilot/AppData/Roaming")),
+            _ => None,
+        });
+        assert_eq!(
+            win_local,
+            Some(
+                PathBuf::from("C:/Users/Pilot/AppData/Local")
+                    .join("BrickwallGame")
+                    .join(HIGH_SCORE_FILENAME)
+            )
+        );
+
+        let win_roaming = resolve_high_score_path_for(DesktopPlatform::Windows, |k| match k {
+            "LOCALAPPDATA" => Some(OsString::from("")),
+            "APPDATA" => Some(OsString::from("C:/Users/Pilot/AppData/Roaming")),
+            _ => None,
+        });
+        assert_eq!(
+            win_roaming,
+            Some(
+                PathBuf::from("C:/Users/Pilot/AppData/Roaming")
+                    .join("BrickwallGame")
+                    .join(HIGH_SCORE_FILENAME)
+            )
+        );
+
+        let win_profile = resolve_high_score_path_for(DesktopPlatform::Windows, |k| match k {
+            "USERPROFILE" => Some(OsString::from("C:/Users/Pilot")),
+            _ => None,
+        });
+        assert_eq!(
+            win_profile,
+            Some(
+                PathBuf::from("C:/Users/Pilot")
+                    .join("AppData")
+                    .join("Local")
+                    .join("BrickwallGame")
+                    .join(HIGH_SCORE_FILENAME)
+            )
+        );
+
+        // Missing env vars return None cleanly on all platforms.
+        for os in [
+            DesktopPlatform::Linux,
+            DesktopPlatform::MacOs,
+            DesktopPlatform::Windows,
+        ] {
+            assert_eq!(resolve_high_score_path_for(os, |_| None), None);
+        }
+    }
+
+    #[test]
+    fn high_score_store_persists_atomically_parses_resiliently_and_preserves_best() {
+        // Serialization & parsing round-trip, CRLF, BOM, comments, unknown keys, bare integer.
+        let serialized = serialize_high_score(150_000);
+        assert_eq!(parse_high_score(&serialized).unwrap(), 150_000);
+        assert_eq!(
+            parse_high_score("\u{feff}# Brickwall record\r\nversion = 1\r\nfuture_key = foo\r\nhigh_score = 42850\r\n").unwrap(),
+            42_850
+        );
+        assert_eq!(parse_high_score("  99500 \n").unwrap(), 99_500);
+        assert!(matches!(
+            parse_high_score("version=99\nhigh_score=100\n"),
+            Err(HighScoreError::Parse(_))
+        ));
+        assert!(matches!(
+            parse_high_score("high_score=not_a_number\n"),
+            Err(HighScoreError::Parse(_))
+        ));
+
+        // Real filesystem round-trip in an isolated unique temporary directory.
+        let unique_dir = std::env::temp_dir().join(format!(
+            "brickwall_game_highscore_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let save_path = unique_dir.join("nested").join(HIGH_SCORE_FILENAME);
+        let store = HighScoreStore::at_path(&save_path);
+
+        // Missing file loads cleanly as 0 without creating directories.
+        assert_eq!(store.load().unwrap(), 0);
+        assert!(!unique_dir.exists());
+
+        // Saving creates nested directories and persists value cleanly with no leftover temp files.
+        store.save(12_400).unwrap();
+        assert_eq!(store.load().unwrap(), 12_400);
+        let dir_entries: Vec<_> = std::fs::read_dir(save_path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(
+            dir_entries.len(),
+            1,
+            "atomic write must leave no temporary sibling files behind"
+        );
+
+        // save_if_higher never downgrades an existing higher record.
+        assert_eq!(store.save_if_higher(5_000).unwrap(), 12_400);
+        assert_eq!(store.load().unwrap(), 12_400);
+        assert_eq!(store.save_if_higher(28_900).unwrap(), 28_900);
+        assert_eq!(store.load().unwrap(), 28_900);
+
+        // sync_score persists dirty records and adopts higher on-disk values.
+        let mut score_state = ScoreState::with_high_score(store.load_or_default());
+        assert!(!store.sync_score(&mut score_state).unwrap());
+        score_state.award_bonus_points(35_000, false);
+        assert!(score_state.has_unsaved_high_score());
+        assert!(store.sync_score(&mut score_state).unwrap());
+        assert!(!score_state.has_unsaved_high_score());
+        assert_eq!(store.load().unwrap(), 35_000);
+
+        // Corrupted file fails load() explicitly and falls back safely to 0 on load_or_default().
+        std::fs::write(&save_path, "corrupted_payload").unwrap();
+        assert!(store.load().is_err());
+        assert_eq!(store.load_or_default(), 0);
+
+        // Disabled store no-ops safely.
+        let disabled = HighScoreStore::disabled();
+        assert_eq!(disabled.path(), None);
+        assert_eq!(disabled.load().unwrap(), 0);
+        assert!(disabled.save(999).is_ok());
+
+        let _ = std::fs::remove_dir_all(&unique_dir);
+    }
+
+    #[test]
+    fn game_state_scores_consecutive_brick_hits_resets_combo_on_paddle_and_miss_and_persists_high_score()
+    {
+        let mut state = GameState::with_high_score(200);
+        state.phase = GamePhase::Playing;
+
+        // Place two bricks vertically in a narrow vertical channel so a single volley hits
+        // Brick 0 (Terracotta, 100 pts @ x1), rebounds down into Brick 1 (ReinforcedStone,
+        // 25 chip pts @ x2), and then bounces off the paddle (resetting combo to x1).
+        let cx = state.playfield.area.center().x;
+        state.paddle.set_center_x_clamped(cx, &state.playfield);
+        state.bricks = vec![
+            Brick::new(BrickKind::Terracotta, Rect::new(cx - 50.0, 260.0, 100.0, 24.0)),
+            Brick::new(
+                BrickKind::ReinforcedStone,
+                Rect::new(cx - 50.0, 340.0, 100.0, 24.0),
+            ),
+            // Keep an extra destructible brick far away so the sector does not clear early.
+            Brick::new(
+                BrickKind::RivetedMetal,
+                Rect::new(state.playfield.left() + 10.0, 120.0, 60.0, 24.0),
+            ),
+        ];
+
+        // Launch ball straight upward between the two bricks to hit Brick 0 first, bounce down into Brick 1.
+        state.balls = vec![Ball::free(
+            Vec2::new(cx, 310.0),
+            Vec2::new(0.0, -DEFAULT_BALL_SPEED),
+        )];
+
+        // Step until both bricks have been hit (without touching the paddle yet).
+        for _ in 0..30 {
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            if state.score.consecutive_hits >= 2 {
+                break;
+            }
+        }
+
+        // Hit 1: Terracotta destroyed -> 100 * x1 = 100.
+        // Hit 2: ReinforcedStone chipped -> 25 * x2 = 50 -> total 150, COMBO x2.
+        assert!(!state.bricks[0].is_alive());
+        assert_eq!(state.bricks[1].hp, 1);
+        assert_eq!(state.score.consecutive_hits, 2);
+        assert_eq!(state.score.combo_multiplier, 2);
+        assert_eq!(state.score.score, 150);
+        // Still below seeded high score of 200.
+        assert_eq!(state.score.high_score, 200);
+        assert!(!state.score.has_unsaved_high_score());
+
+        // Now shoot the ball back down onto ReinforcedStone to break it at COMBO x3!
+        // Hit 3: ReinforcedStone destroyed -> 200 * x3 = 600 -> total 750 (> 200 high score!).
+        state.balls = vec![Ball::free(
+            Vec2::new(cx, 320.0),
+            Vec2::new(0.0, DEFAULT_BALL_SPEED),
+        )];
+        for _ in 0..20 {
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            if !state.bricks[1].is_alive() {
+                break;
+            }
+        }
+        assert!(!state.bricks[1].is_alive());
+        assert_eq!(state.score.consecutive_hits, 3);
+        assert_eq!(state.score.combo_multiplier, 3);
+        assert_eq!(state.score.score, 750);
+        assert_eq!(state.score.high_score, 750);
+        assert!(state.score.has_unsaved_high_score());
+
+        // Persist the new high score and verify reload in a brand-new GameState session.
+        let unique_path = std::env::temp_dir().join(format!(
+            "brickwall_game_session_hs_{}_{}.dat",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let store = HighScoreStore::at_path(&unique_path);
+        assert!(store.sync_score(&mut state.score).unwrap());
+        assert!(!state.score.has_unsaved_high_score());
+
+        let reloaded = GameState::with_high_score(store.load_or_default());
+        assert_eq!(reloaded.score.high_score, 750);
+        assert_eq!(reloaded.score.score, 0);
+        assert_eq!(reloaded.score.combo_multiplier, 1);
+
+        // Verify paddle bounce resets active combo back to x1.
+        state.balls = vec![Ball::free(
+            Vec2::new(cx, state.paddle.bounds.top() - 20.0),
+            Vec2::new(0.0, DEFAULT_BALL_SPEED),
+        )];
+        for _ in 0..10 {
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            if state.score.combo_multiplier == 1 {
+                break;
+            }
+        }
+        assert_eq!(state.score.combo_multiplier, 1);
+        assert_eq!(state.score.consecutive_hits, 0);
+
+        // Rebuild a combo streak and verify losing the ball in the miss zone resets it too.
+        state.score.record_brick_hit(BrickKind::Terracotta, true);
+        state.score.record_brick_hit(BrickKind::Terracotta, true);
+        assert_eq!(state.score.combo_multiplier, 2);
+        state.balls = vec![Ball::free(
+            Vec2::new(state.playfield.right() - 20.0, state.playfield.miss_line_y() + 5.0),
+            Vec2::new(0.0, DEFAULT_BALL_SPEED),
+        )];
+        for _ in 0..10 {
+            state.update(FIXED_TIMESTEP_DT, &InputState::default());
+            if state.phase == GamePhase::Serving {
+                break;
+            }
+        }
+        assert_eq!(state.phase, GamePhase::Serving);
+        assert_eq!(state.score.combo_multiplier, 1);
+        assert_eq!(state.score.consecutive_hits, 0);
+
+        let _ = std::fs::remove_file(&unique_path);
     }
 }

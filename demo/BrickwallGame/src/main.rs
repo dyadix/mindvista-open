@@ -2,8 +2,8 @@ use macroquad::miniquad::conf::{LinuxBackend, LinuxX11Gl, Platform};
 use macroquad::prelude::*;
 
 use brickwall_game::game::{
-    FixedTimestep, GameState, InputLatch, InputState, VIRTUAL_HEIGHT, VIRTUAL_WIDTH,
-    VirtualViewport,
+    FixedTimestep, GameState, HighScoreStore, InputLatch, InputState, VIRTUAL_HEIGHT,
+    VIRTUAL_WIDTH, VirtualViewport,
 };
 use brickwall_game::physics::Vec2 as SimVec2;
 use brickwall_game::render;
@@ -114,7 +114,8 @@ async fn main() {
     let smoke_frames = parse_smoke_frames(std::env::var(SMOKE_FRAMES_ENV).ok().as_deref());
     let mut rendered_frames: u32 = 0;
 
-    let mut state = GameState::new();
+    let high_score_store = HighScoreStore::default_desktop();
+    let mut state = GameState::with_high_score(high_score_store.load_or_default());
     let mut timestep = FixedTimestep::default();
     let mut input_latch = InputLatch::default();
     let mut pointer_tracker = DesktopPointerTracker::default();
@@ -129,6 +130,10 @@ async fn main() {
             let step_input = input_latch.take_step_input();
             state.update(fixed_dt, &step_input);
         });
+
+        if state.score.has_unsaved_high_score() {
+            let _ = high_score_store.sync_score(&mut state.score);
+        }
 
         render::render_frame(&state, &viewport);
         next_frame().await;

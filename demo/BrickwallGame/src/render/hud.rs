@@ -7,7 +7,7 @@
 
 use macroquad::prelude::*;
 
-use crate::game::{GameState, VIRTUAL_HEIGHT, VIRTUAL_WIDTH};
+use crate::game::{GameState, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, format_score};
 
 const HUD_TEXT_PRIMARY: Color = Color::new(0.95, 0.96, 0.98, 1.0);
 const HUD_ACCENT_AMBER: Color = Color::new(0.98, 0.68, 0.25, 1.0);
@@ -18,14 +18,14 @@ const HUD_PANEL_BG: Color = Color::new(0.11, 0.13, 0.15, 0.90);
 pub fn render_hud(state: &GameState) {
     // Top-left: Score & High Score
     draw_text(
-        format!("SCORE // {:06}", state.score.score),
+        format!("SCORE // {}", format_score(state.score.score)),
         24.0,
         38.0,
         28.0,
         HUD_ACCENT_AMBER,
     );
     draw_text(
-        format!("HIGH SCORE // {:06}", state.score.high_score),
+        format!("HIGH SCORE // {}", format_score(state.score.high_score)),
         24.0,
         64.0,
         20.0,
@@ -86,15 +86,37 @@ pub fn render_hud(state: &GameState) {
     // Right: Combo box
     let combo_x = VIRTUAL_WIDTH - 144.0;
     let combo_y = 96.0;
-    draw_rectangle(combo_x, combo_y, 120.0, 74.0, HUD_PANEL_BG);
-    draw_rectangle_lines(combo_x, combo_y, 120.0, 74.0, 1.5, HUD_ACCENT_AMBER);
-    draw_text("COMBO", combo_x + 24.0, combo_y + 28.0, 22.0, HUD_ACCENT_AMBER);
+    let combo_w = 120.0;
+    let combo_h = 74.0;
+    let combo_active = state.score.is_combo_active();
+    let combo_border = if combo_active {
+        HUD_ACCENT_AMBER
+    } else {
+        HUD_MUTED
+    };
+    let combo_value_color = if combo_active {
+        HUD_ACCENT_AMBER
+    } else {
+        HUD_TEXT_PRIMARY
+    };
+    draw_rectangle(combo_x, combo_y, combo_w, combo_h, HUD_PANEL_BG);
+    draw_rectangle_lines(combo_x, combo_y, combo_w, combo_h, 1.5, combo_border);
+    let combo_label_dims = measure_text("COMBO", None, 22, 1.0);
     draw_text(
-        format!("x{}", state.score.combo_multiplier),
-        combo_x + 38.0,
+        "COMBO",
+        combo_x + (combo_w - combo_label_dims.width) * 0.5,
+        combo_y + 28.0,
+        22.0,
+        if combo_active { HUD_ACCENT_AMBER } else { HUD_TEXT_PRIMARY },
+    );
+    let combo_text = format!("x{}", state.score.combo_multiplier);
+    let combo_text_dims = measure_text(&combo_text, None, 30, 1.0);
+    draw_text(
+        &combo_text,
+        combo_x + (combo_w - combo_text_dims.width) * 0.5,
         combo_y + 60.0,
         30.0,
-        HUD_TEXT_PRIMARY,
+        combo_value_color,
     );
 
     // Bottom-right: Active modules summary

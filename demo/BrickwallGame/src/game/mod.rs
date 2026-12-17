@@ -1,8 +1,19 @@
 //! Top-level game state, entities, desktop input snapshot, and simulation facade.
 
+pub mod highscore;
+pub mod scoring;
 pub mod timestep;
 pub mod viewport;
 
+pub use highscore::{
+    DESKTOP_APP_DIR, DesktopPlatform, HIGH_SCORE_FILE_VERSION, HIGH_SCORE_FILENAME, HighScoreError,
+    HighScoreStore, LINUX_APP_DIR, default_high_score_path, parse_high_score,
+    resolve_high_score_path_for, serialize_high_score,
+};
+pub use scoring::{
+    DEFAULT_HITS_PER_COMBO_STEP, DEFAULT_MAX_COMBO_MULTIPLIER, MIN_COMBO_MULTIPLIER, ScoreAward,
+    ScoreState, ScoringConfig, brick_hit_base_points, format_score,
+};
 pub use timestep::{
     DEFAULT_MAX_FRAME_DT, DEFAULT_MAX_STEPS_PER_FRAME, FIXED_TIMESTEP_DT, FIXED_TIMESTEP_HZ,
     FixedTimestep, InputLatch,
@@ -14,8 +25,9 @@ use crate::levels::{
     SectorProgress, SectorProgressionConfig, resolve_next_sector,
 };
 use crate::physics::{
-    BallAntiStuckState, BallPhysicsConfig, BallStepEvents, BrickCollider, DEFAULT_BALL_RADIUS,
-    PlayfieldBounds, Rect, Vec2, compute_serve_velocity, step_ball_with_bricks,
+    BallAntiStuckState, BallContactEvent, BallPhysicsConfig, BallStepEvents, BrickCollider,
+    DEFAULT_BALL_RADIUS, PlayfieldBounds, Rect, Vec2, compute_serve_velocity,
+    step_ball_with_bricks,
 };
 use crate::powerups::{ActiveModules, FallingPowerUp};
 
@@ -242,24 +254,6 @@ pub struct LaserBolt {
     pub velocity_y: f32,
 }
 
-/// Score, persisted high score, and active combo multiplier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ScoreState {
-    pub score: u32,
-    pub high_score: u32,
-    pub combo_multiplier: u32,
-}
-
-impl ScoreState {
-    pub fn new() -> Self {
-        Self {
-            score: 0,
-            high_score: 0,
-            combo_multiplier: 1,
-        }
-    }
-}
-
 /// Complete mutable state of a Brickwall Game session.
 #[derive(Debug, Clone)]
 pub struct GameState {
@@ -289,6 +283,13 @@ impl GameState {
     /// (starting at `SECTOR 03-B // BRICK FABRICATION`).
     pub fn new() -> Self {
         Self::with_catalog(PlayfieldBounds::default_virtual(), SectorCatalog::builtin())
+    }
+
+    /// Creates a clean initial game state seeded with a persisted high score.
+    pub fn with_high_score(high_score: u32) -> Self {
+        let mut state = Self::new();
+        state.score.apply_loaded_high_score(high_score);
+        state
     }
 
     /// Creates an initial game state for a custom playfield and [`SectorCatalog`].
@@ -469,6 +470,21 @@ impl GameState {
                 &mut self.bricks,
                 &self.ball_physics,
             );
+            for contact in &events.contact_sequence {
+                match *contact {
+                    BallContactEvent::Paddle => {
+                        self.score.on_paddle_hit();
+                    }
+                    BallContactEvent::Brick {
+                        brick_index,
+                        destroyed,
+                    } => {
+                        if let Some(brick) = self.bricks.get(brick_index) {
+                            self.score.record_brick_hit(brick.kind, destroyed);
+                        }
+                    }
+                }
+            }
             if events.entered_miss_zone {
                 missed_indices.push(idx);
             }
@@ -484,6 +500,7 @@ impl GameState {
                 self.balls.remove(idx);
             }
             if self.balls.is_empty() {
+                self.score.on_ball_lost();
                 self.balls.push(Ball::resting_on(&self.paddle));
                 self.phase = GamePhase::Serving;
             }
@@ -496,6 +513,7 @@ impl GameState {
         self.lasers.clear();
         self.falling_powerups.clear();
         self.active_modules.clear();
+        self.score.reset_combo();
     }
 
     fn trigger_sector_clear(&mut self) {
