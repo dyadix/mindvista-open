@@ -508,46 +508,439 @@ pub fn compute_laser_visual_layout(bolt: &LaserBolt) -> LaserVisualLayout {
     }
 }
 
-use crate::render::effects;
+use crate::render::{RenderAssets, effects, environment};
 
-/// Renders the entire playfield scene (grid, walls, miss zone, staggered bricks, falling pickup
-/// trails & icons, laser bolts, paddle, ball glow trails, balls, impact flashes, brick debris,
-/// sparks, and floating popups) using Macroquad 2D primitives.
+/// Renders the entire playfield scene using Macroquad 2D primitives (legacy fallback path).
 pub fn render_playfield_scene(state: &GameState) {
-    render_playfield_backdrop_and_grid(&state.playfield);
-    render_playfield_walls(&state.playfield);
+    render_playfield_scene_with_assets(state, None);
+}
 
-    for brick in state.bricks.iter().filter(|b| b.is_alive()) {
-        draw_brick(brick);
+/// Renders the entire playfield scene (recessed industrial backplate, metallic riveted frame
+/// with glowing amber light strips, textured staggered bricks, falling pickup tokens with
+/// glowing wakes, plasma laser bolts, industrial chassis paddle, metallic ball sphere, and
+/// shader-bloomed impact effects).
+pub fn render_playfield_scene_with_assets(state: &GameState, assets: Option<&RenderAssets>) {
+    let shaders = assets.map(|a| &a.shaders);
+
+    if let Some(a) = assets {
+        render_textured_playfield_backdrop(&state.playfield, &a.textures);
+        environment::render_metallic_playfield_frame(&state.playfield, &a.textures, &a.shaders);
+    } else {
+        render_playfield_backdrop_and_grid(&state.playfield);
+        render_playfield_walls(&state.playfield);
     }
 
-    effects::render_pickup_trails(&state.falling_powerups);
+    for brick in state.bricks.iter().filter(|b| b.is_alive()) {
+        if let Some(a) = assets {
+            draw_textured_brick(brick, a);
+        } else {
+            draw_brick(brick);
+        }
+    }
+
+    effects::render_pickup_trails_with_shaders(&state.falling_powerups, shaders);
     for pickup in &state.falling_powerups {
-        draw_falling_powerup(pickup);
+        if let Some(a) = assets {
+            draw_textured_falling_powerup(pickup, a);
+        } else {
+            draw_falling_powerup(pickup);
+        }
     }
 
     for laser in &state.lasers {
-        draw_laser(laser);
+        if let Some(a) = assets {
+            draw_shader_laser(laser, a);
+        } else {
+            draw_laser(laser);
+        }
     }
 
-    draw_paddle(state);
+    if let Some(a) = assets {
+        draw_textured_paddle(state, a);
+    } else {
+        draw_paddle(state);
+    }
 
     // Ball glow trails sit cleanly between the paddle top and the metallic ball sphere.
-    effects::render_ball_trails(&state.effects);
+    effects::render_ball_trails_with_shaders(&state.effects, shaders);
 
     let show_serve_guide = state.phase == GamePhase::Serving;
     for ball in &state.balls {
         if show_serve_guide && ball.attached_to_paddle {
             draw_serve_aim_guide(ball, &state.paddle, &state.ball_physics);
         }
-        draw_ball(ball);
+        if let Some(a) = assets {
+            draw_textured_ball(ball, a);
+        } else {
+            draw_ball(ball);
+        }
     }
 
     // Foreground impact feedback layers: radial flashes, brick debris chunks, glowing sparks, and popups.
-    effects::render_impact_flashes(&state.effects);
+    effects::render_impact_flashes_with_shaders(&state.effects, shaders);
     effects::render_debris(&state.effects);
-    effects::render_sparks(&state.effects);
+    effects::render_sparks_with_shaders(&state.effects, shaders);
     effects::render_floating_popups(&state.effects);
+}
+
+fn render_textured_playfield_backdrop(
+    playfield: &PlayfieldBounds,
+    textures: &crate::render::textures::IndustrialTextures,
+) {
+    let area = playfield.area;
+    let tile_size = DEFAULT_GRID_CELL_WIDTH * 4.0; // 168.0 matches 4x4 grid cells of 42.0
+
+    // Align tiled backplate cleanly to area.center().x so vertical grooves match masonry pitch
+    let origin_x = area.center().x - ((area.center().x - area.left()) / tile_size).ceil() * tile_size;
+    let mut y = area.top();
+    while y < area.bottom() {
+        let h = tile_size.min(area.bottom() - y);
+        let src_h = textures.playfield_tile.height() * (h / tile_size);
+        let mut x = origin_x;
+        while x < area.right() {
+            let clip_left = (area.left() - x).max(0.0);
+            let clip_right = ((x + tile_size) - area.right()).max(0.0);
+            let draw_w = tile_size - clip_left - clip_right;
+            if draw_w > 0.0 {
+                let src_x = textures.playfield_tile.width() * (clip_left / tile_size);
+                let src_w = textures.playfield_tile.width() * (draw_w / tile_size);
+                draw_texture_ex(
+                    &textures.playfield_tile,
+                    x + clip_left,
+                    y,
+                    WHITE,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(draw_w, h)),
+                        source: Some(macroquad::math::Rect::new(src_x, 0.0, src_w, src_h)),
+                        ..Default::default()
+                    },
+                );
+            }
+            x += tile_size;
+        }
+        y += tile_size;
+    }
+
+    // Open bottom miss zone below the playfield floor line.
+    let miss_zone = playfield.miss_zone();
+    if miss_zone.width > 0.0 && miss_zone.height > 0.0 {
+        draw_rectangle(
+            miss_zone.x,
+            miss_zone.y,
+            miss_zone.width,
+            miss_zone.height,
+            MISS_ZONE_BG,
+        );
+    }
+
+    // Segmented caution threshold along the open bottom miss line.
+    let miss_y = playfield.miss_line_y();
+    draw_line(area.left(), miss_y, area.right(), miss_y, 1.5, MISS_ZONE_DASH_DIM);
+    let dash_len = 16.0;
+    let dash_gap = 12.0;
+    let mut x = area.left() + 6.0;
+    while x < area.right() - 4.0 {
+        let end_x = (x + dash_len).min(area.right() - 4.0);
+        draw_line(x, miss_y, end_x, miss_y, 2.0, MISS_ZONE_LINE);
+        x += dash_len + dash_gap;
+    }
+}
+
+fn draw_textured_brick(brick: &Brick, assets: &RenderAssets) {
+    let b = brick.bounds;
+    if b.width <= 0.0 || b.height <= 0.0 {
+        return;
+    }
+
+    // Grounded mortar drop shadow behind each masonry block
+    draw_rectangle(
+        b.x + 2.0,
+        b.y + 2.5,
+        b.width,
+        b.height,
+        Color::new(0.02, 0.02, 0.03, 0.48),
+    );
+
+    let tex = assets.textures.brick_texture(brick);
+    draw_texture_ex(
+        tex,
+        b.x,
+        b.y,
+        WHITE,
+        DrawTextureParams {
+            dest_size: Some(vec2(b.width, b.height)),
+            ..Default::default()
+        },
+    );
+
+    // Subtle glowing stress rim when a high-HP brick is critically damaged (`HeavilyCracked`)
+    if brick.damage_state() == BrickDamageState::HeavilyCracked {
+        assets.shaders.draw_radial_glow(
+            b.center().x,
+            b.center().y,
+            b.width.max(b.height) * 0.62,
+            Color::new(1.0, 0.46, 0.14, 0.28),
+            2.6,
+            0.35,
+            5.0,
+            0.12,
+        );
+    }
+
+    // Compact bottom durability pips on damaged multi-HP bricks for immediate hit-count readability
+    if let Some(pips) = brick_damage_pips(brick) {
+        for (idx, rect) in pips.rects.iter().enumerate() {
+            let color = if (idx as u8) < pips.remaining {
+                BRICK_PIP_ACTIVE
+            } else {
+                BRICK_PIP_SPENT
+            };
+            draw_rectangle(rect.x, rect.y, rect.width, rect.height, color);
+        }
+    }
+}
+
+fn draw_textured_paddle(state: &GameState, assets: &RenderAssets) {
+    let layout = compute_paddle_visual_layout(state);
+    let pb = layout.body;
+    if pb.width <= 0.0 || pb.height <= 0.0 {
+        return;
+    }
+
+    // Subtle grounded shadow underneath the hovering industrial bumper
+    draw_rectangle(
+        pb.x + 2.0,
+        pb.y + 4.0,
+        pb.width,
+        pb.height,
+        Color::new(0.02, 0.02, 0.03, 0.48),
+    );
+
+    // Cyan plasma wing extensions when `OVERSIZED [BEAM]` is active
+    if let Some((left_wing, right_wing)) = layout.oversized_wings {
+        for wing in [left_wing, right_wing] {
+            assets.shaders.draw_strip_glow(
+                wing.x - 4.0,
+                wing.y - 6.0,
+                wing.width + 8.0,
+                wing.height + 12.0,
+                Color::new(0.24, 0.84, 1.0, 0.65),
+                false,
+                3.6,
+                4.2,
+                0.10,
+            );
+            draw_texture_ex(
+                &assets.textures.paddle_oversized_wing,
+                wing.x,
+                wing.y,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(wing.width, wing.height)),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    // Main detailed industrial paddle chassis sprite (hazard shoulders, copper coils, amber core)
+    draw_texture_ex(
+        &assets.textures.paddle_chassis,
+        pb.x,
+        pb.y,
+        WHITE,
+        DrawTextureParams {
+            dest_size: Some(vec2(pb.width, pb.height)),
+            ..Default::default()
+        },
+    );
+
+    // Additive amber plasma core glow bar + warm side emitter bulb blooms
+    let core = layout.center_core;
+    assets.shaders.draw_strip_glow(
+        core.x - 10.0,
+        core.y - 10.0,
+        core.width + 20.0,
+        core.height + 20.0,
+        Color::new(1.0, 0.64, 0.18, 0.82),
+        false,
+        4.2,
+        3.2,
+        0.10,
+    );
+    let bulb_col = if layout.oversized_wings.is_some() {
+        Color::new(0.32, 0.88, 1.0, 0.68)
+    } else {
+        Color::new(1.0, 0.60, 0.16, 0.72)
+    };
+    assets.shaders.draw_radial_glow(
+        pb.left() + 4.0,
+        pb.center().y,
+        18.0,
+        bulb_col,
+        3.0,
+        0.55,
+        3.5,
+        0.08,
+    );
+    assets.shaders.draw_radial_glow(
+        pb.right() - 4.0,
+        pb.center().y,
+        18.0,
+        bulb_col,
+        3.0,
+        0.55,
+        3.5,
+        0.08,
+    );
+
+    // `LASER [EXT]` twin mechanical blaster turrets aligned strictly with emitter X positions
+    for turret in &layout.turrets {
+        let tw = turret.mount.width + 2.0;
+        let th = turret.mount.height + turret.barrel.height + turret.tip.height;
+        let tx = turret.emitter_x - tw * 0.5;
+        let ty = pb.top() - th + 2.0;
+        draw_texture_ex(
+            &assets.textures.paddle_turret,
+            tx,
+            ty,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(tw, th)),
+                ..Default::default()
+            },
+        );
+        if layout.laser_ready {
+            assets.shaders.draw_radial_glow(
+                turret.emitter_x,
+                turret.tip.center().y,
+                11.0,
+                Color::new(1.0, 0.56, 0.18, 0.72),
+                3.2,
+                0.75,
+                6.0,
+                0.12,
+            );
+        }
+    }
+}
+
+fn draw_textured_ball(ball: &Ball, assets: &RenderAssets) {
+    let r = ball.radius;
+    if r <= 0.0 {
+        return;
+    }
+    let cx = ball.position.x;
+    let cy = ball.position.y;
+
+    // Warm subtle incandescent bloom around the moving metallic ball
+    let glow_alpha = if ball.attached_to_paddle { 0.30 } else { 0.48 };
+    assets.shaders.draw_radial_glow(
+        cx,
+        cy,
+        r * 2.15,
+        Color::new(1.0, 0.64, 0.22, glow_alpha),
+        3.2,
+        0.35,
+        4.5,
+        0.08,
+    );
+
+    let diameter = r * 2.18;
+    draw_texture_ex(
+        &assets.textures.ball_sphere,
+        cx - diameter * 0.5,
+        cy - diameter * 0.5,
+        WHITE,
+        DrawTextureParams {
+            dest_size: Some(vec2(diameter, diameter)),
+            ..Default::default()
+        },
+    );
+}
+
+fn draw_shader_laser(bolt: &LaserBolt, assets: &RenderAssets) {
+    if bolt.bounds.width <= 0.0 || bolt.bounds.height <= 0.0 {
+        return;
+    }
+    let layout = compute_laser_visual_layout(bolt);
+    // Additive plasma glow halo around the laser bolt
+    assets.shaders.draw_strip_glow(
+        layout.body.x - 8.0,
+        layout.body.y - 8.0,
+        layout.body.width + 16.0,
+        layout.body.height + 16.0,
+        Color::new(1.0, 0.44, 0.16, 0.92),
+        true,
+        4.4,
+        12.0,
+        0.08,
+    );
+    draw_rectangle(
+        layout.body.x,
+        layout.body.y,
+        layout.body.width,
+        layout.body.height,
+        LASER_BODY,
+    );
+    draw_triangle(
+        vec2(layout.nose_tip[0].x, layout.nose_tip[0].y),
+        vec2(layout.nose_tip[1].x, layout.nose_tip[1].y),
+        vec2(layout.nose_tip[2].x, layout.nose_tip[2].y),
+        LASER_CORE,
+    );
+    draw_rectangle(
+        layout.core.x,
+        layout.core.y,
+        layout.core.width,
+        layout.core.height,
+        LASER_CORE,
+    );
+}
+
+fn draw_textured_falling_powerup(pickup: &FallingPowerUp, assets: &RenderAssets) {
+    let b = pickup.bounds();
+    if b.width <= 0.0 || b.height <= 0.0 {
+        return;
+    }
+
+    let accent = to_mq_color(pickup.kind.visual().highlight);
+    let cx = b.center().x;
+    let cy = b.center().y;
+
+    // Additive radial glow halo around the falling industrial medallion
+    assets.shaders.draw_radial_glow(
+        cx,
+        cy,
+        b.width.max(b.height) * 0.92,
+        Color::new(accent.r, accent.g, accent.b, 0.56),
+        2.8,
+        0.45,
+        4.8,
+        0.10,
+    );
+
+    // Subtle dark drop shadow
+    draw_circle(
+        cx + 1.5,
+        cy + 2.5,
+        b.width.min(b.height) * 0.46,
+        Color::new(0.02, 0.02, 0.03, 0.50),
+    );
+
+    let tex = assets.textures.pickup_texture(pickup.kind);
+    let draw_w = b.width * 1.12;
+    let draw_h = b.height * 1.12;
+    draw_texture_ex(
+        tex,
+        cx - draw_w * 0.5,
+        cy - draw_h * 0.5,
+        WHITE,
+        DrawTextureParams {
+            dest_size: Some(vec2(draw_w, draw_h)),
+            ..Default::default()
+        },
+    );
 }
 
 fn to_mq_color(rgba: Rgba) -> Color {

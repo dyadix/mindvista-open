@@ -17,6 +17,7 @@ use crate::game::{
 use crate::levels::Rgba;
 use crate::physics::{Rect, Vec2 as SimVec2};
 use crate::powerups::FallingPowerUp;
+use crate::render::shaders::GlowShaderSet;
 
 /// Normalized 5-vertex irregular masonry shard silhouettes (clockwise around origin).
 const DEBRIS_PROFILES: [[(f32, f32); 5]; 4] = [
@@ -178,11 +179,45 @@ pub fn pickup_trail_rect(pickup: &FallingPowerUp) -> Option<Rect> {
 
 /// Renders luminous downward-motion wakes behind falling power-up pickups.
 pub fn render_pickup_trails(pickups: &[FallingPowerUp]) {
+    render_pickup_trails_with_shaders(pickups, None);
+}
+
+/// Renders luminous downward-motion wakes behind falling power-up pickups, enhanced with
+/// additive strip-glow shader bloom when `shaders` is provided.
+pub fn render_pickup_trails_with_shaders(
+    pickups: &[FallingPowerUp],
+    shaders: Option<&GlowShaderSet>,
+) {
     for pickup in pickups {
         let Some(trail) = pickup_trail_rect(pickup) else {
             continue;
         };
         let accent = to_mq_color(pickup.kind.visual().highlight);
+        if let Some(sh) = shaders {
+            sh.draw_strip_glow(
+                trail.x - 4.0,
+                trail.y - 4.0,
+                trail.width + 8.0,
+                trail.height + 6.0,
+                Color::new(0.99, 0.66, 0.22, 0.50),
+                true,
+                3.6,
+                4.5,
+                0.10,
+            );
+            sh.draw_strip_glow(
+                trail.x + trail.width * 0.18,
+                trail.y,
+                trail.width * 0.64,
+                trail.height + 2.0,
+                Color::new(accent.r, accent.g, accent.b, 0.58),
+                true,
+                5.4,
+                5.0,
+                0.08,
+            );
+            continue;
+        }
         let cx = trail.center().x;
         let slices = 4;
         let slice_h = trail.height / slices as f32;
@@ -212,6 +247,12 @@ pub fn render_pickup_trails(pickups: &[FallingPowerUp]) {
 
 /// Renders fiery multi-layered glow comet trails behind all free balls.
 pub fn render_ball_trails(effects: &ImpactEffects) {
+    render_ball_trails_with_shaders(effects, None);
+}
+
+/// Renders fiery multi-layered glow comet trails behind all free balls, with additive GPU
+/// radial glow blooms along the active comet head when `shaders` is provided.
+pub fn render_ball_trails_with_shaders(effects: &ImpactEffects, shaders: Option<&GlowShaderSet>) {
     for trail in &effects.ball_trails {
         let segments = ball_trail_ribbon_segments(trail);
         if segments.is_empty() {
@@ -274,8 +315,39 @@ pub fn render_ball_trails(effects: &ImpactEffects) {
             );
         }
 
-        // Warm glowing halo right around the active ball head.
-        if let Some(head) = trail.samples.last() {
+        // Warm incandescent glow halo right around the active ball head & tail nodes.
+        if let Some(sh) = shaders {
+            // Subtle additive flame bloom puffs along the newest half of the comet tail
+            let start_idx = segments.len().saturating_sub(6);
+            for seg in &segments[start_idx..] {
+                sh.draw_radial_glow(
+                    seg.end.x,
+                    seg.end.y,
+                    seg.outer_width * 1.15,
+                    Color::new(1.0, 0.54, 0.14, 0.36 * seg.alpha),
+                    2.8,
+                    0.45,
+                    6.0,
+                    0.06,
+                );
+            }
+            if let Some(head) = trail.samples.last() {
+                let life = head.life_ratio();
+                if life > 0.20 {
+                    let halo_r = head.radius * (2.5 + (head.heat - 1.0) * 0.6);
+                    sh.draw_radial_glow(
+                        head.position.x,
+                        head.position.y,
+                        halo_r,
+                        Color::new(1.0, 0.62, 0.16, 0.55 * life),
+                        2.5,
+                        0.60,
+                        5.5,
+                        0.08,
+                    );
+                }
+            }
+        } else if let Some(head) = trail.samples.last() {
             let life = head.life_ratio();
             if life > 0.25 {
                 let halo_r = head.radius * (1.45 + (head.heat - 1.0) * 0.35);
@@ -292,12 +364,21 @@ pub fn render_ball_trails(effects: &ImpactEffects) {
 
 /// Renders short-lived radial impact flares and shockwave rings.
 pub fn render_impact_flashes(effects: &ImpactEffects) {
+    render_impact_flashes_with_shaders(effects, None);
+}
+
+/// Renders short-lived radial impact flares and shockwave rings using additive glow shaders
+/// when available.
+pub fn render_impact_flashes_with_shaders(
+    effects: &ImpactEffects,
+    shaders: Option<&GlowShaderSet>,
+) {
     for flash in &effects.flashes {
-        draw_impact_flash(flash);
+        draw_impact_flash(flash, shaders);
     }
 }
 
-fn draw_impact_flash(flash: &ImpactFlash) {
+fn draw_impact_flash(flash: &ImpactFlash, shaders: Option<&GlowShaderSet>) {
     let alpha = flash.alpha();
     if alpha <= 0.01 {
         return;
@@ -308,13 +389,26 @@ fn draw_impact_flash(flash: &ImpactFlash) {
     let cy = flash.position.y;
 
     if !flash.ring_only {
-        draw_circle(cx, cy, radius, Color::new(base.r, base.g, base.b, 0.24 * alpha));
-        draw_circle(
-            cx,
-            cy,
-            radius * 0.48,
-            Color::new(1.0, 0.96, 0.82, 0.55 * alpha),
-        );
+        if let Some(sh) = shaders {
+            sh.draw_radial_glow(
+                cx,
+                cy,
+                radius * 1.45,
+                Color::new(base.r, base.g, base.b, 0.85 * alpha),
+                2.6,
+                0.95,
+                0.0,
+                0.0,
+            );
+        } else {
+            draw_circle(cx, cy, radius, Color::new(base.r, base.g, base.b, 0.24 * alpha));
+            draw_circle(
+                cx,
+                cy,
+                radius * 0.48,
+                Color::new(1.0, 0.96, 0.82, 0.55 * alpha),
+            );
+        }
     }
     draw_circle_lines(
         cx,
@@ -360,6 +454,12 @@ pub fn render_debris(effects: &ImpactEffects) {
 
 /// Renders radial streak sparks, crisp 4-point star sparkles, and floating glowing embers.
 pub fn render_sparks(effects: &ImpactEffects) {
+    render_sparks_with_shaders(effects, None);
+}
+
+/// Renders radial streak sparks, crisp 4-point star sparkles, and floating glowing embers,
+/// enhanced with additive GPU radial bloom halos when `shaders` is provided.
+pub fn render_sparks_with_shaders(effects: &ImpactEffects, shaders: Option<&GlowShaderSet>) {
     for spark in &effects.sparks {
         let alpha = spark.alpha();
         if alpha <= 0.01 {
@@ -373,6 +473,18 @@ pub fn render_sparks(effects: &ImpactEffects) {
                 let (tail, head) = spark_streak_segment(spark);
                 let outer_w = (spark.size * 2.1 * (0.4 + 0.6 * alpha)).max(1.2);
                 let inner_w = (spark.size * 0.95 * (0.4 + 0.6 * alpha)).max(0.8);
+                if let Some(sh) = shaders {
+                    sh.draw_radial_glow(
+                        head.x,
+                        head.y,
+                        (spark.size * 4.5).clamp(5.0, 14.0),
+                        with_alpha(spark.glow_color, 0.55 * alpha),
+                        3.2,
+                        0.6,
+                        0.0,
+                        0.0,
+                    );
+                }
                 draw_line(tail.x, tail.y, head.x, head.y, outer_w, glow);
                 draw_line(tail.x, tail.y, head.x, head.y, inner_w, core);
                 draw_circle(head.x, head.y, inner_w * 0.65, core);
@@ -381,7 +493,25 @@ pub fn render_sparks(effects: &ImpactEffects) {
                 let radius = spark.size * (0.65 + 0.45 * (1.0 - spark.progress()));
                 let verts = star_sparkle_vertices(spark.position, radius, spark.rotation);
                 let center = vec2(spark.position.x, spark.position.y);
-                draw_circle(center.x, center.y, radius * 0.72, with_alpha(spark.glow_color, 0.25 * alpha));
+                if let Some(sh) = shaders {
+                    sh.draw_radial_glow(
+                        center.x,
+                        center.y,
+                        radius * 1.9,
+                        with_alpha(spark.glow_color, 0.62 * alpha),
+                        2.8,
+                        0.75,
+                        0.0,
+                        0.0,
+                    );
+                } else {
+                    draw_circle(
+                        center.x,
+                        center.y,
+                        radius * 0.72,
+                        with_alpha(spark.glow_color, 0.25 * alpha),
+                    );
+                }
                 for i in 0..8 {
                     let a = vec2(verts[i].x, verts[i].y);
                     let b = vec2(verts[(i + 1) % 8].x, verts[(i + 1) % 8].y);
@@ -390,7 +520,25 @@ pub fn render_sparks(effects: &ImpactEffects) {
             }
             SparkKind::Ember => {
                 let r = spark.size * (0.55 + 0.45 * (1.0 - spark.progress()));
-                draw_circle(spark.position.x, spark.position.y, r * 2.0, with_alpha(spark.glow_color, 0.30 * alpha));
+                if let Some(sh) = shaders {
+                    sh.draw_radial_glow(
+                        spark.position.x,
+                        spark.position.y,
+                        r * 3.4,
+                        with_alpha(spark.glow_color, 0.58 * alpha),
+                        2.8,
+                        0.55,
+                        0.0,
+                        0.0,
+                    );
+                } else {
+                    draw_circle(
+                        spark.position.x,
+                        spark.position.y,
+                        r * 2.0,
+                        with_alpha(spark.glow_color, 0.30 * alpha),
+                    );
+                }
                 draw_circle(spark.position.x, spark.position.y, r, core);
             }
         }

@@ -189,6 +189,7 @@ async fn main() {
     let mut timestep = FixedTimestep::default();
     let mut input_latch = InputLatch::default();
     let mut pointer_tracker = DesktopPointerTracker::default();
+    let render_assets = render::RenderAssets::load();
 
     loop {
         if let Some(limit) = smoke_frames
@@ -224,7 +225,7 @@ async fn main() {
             timestep.reset();
         }
 
-        render::render_frame(&state, &viewport);
+        render::render_frame_with_assets(&state, &viewport, &render_assets);
         next_frame().await;
 
         rendered_frames = rendered_frames.saturating_add(1);

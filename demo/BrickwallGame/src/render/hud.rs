@@ -11,10 +11,12 @@
 
 use macroquad::prelude::*;
 
-use crate::game::{GameState, IntegrityStatus, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, format_score};
+use crate::game::{GamePhase, GameState, IntegrityStatus, VIRTUAL_HEIGHT, VIRTUAL_WIDTH, format_score};
 use crate::levels::Rgba;
 use crate::physics::{Rect, Vec2 as SimVec2};
 use crate::powerups::{ActiveModule, PowerUpKind};
+use crate::render::RenderAssets;
+use crate::render::shaders::GlowShaderSet;
 
 /// Horizontal outer margin for edge-anchored HUD elements in virtual coordinates.
 pub const HUD_MARGIN_X: f32 = 24.0;
@@ -42,6 +44,12 @@ pub const HUD_COMBO_CHAMFER_SIZE: f32 = 12.0;
 pub const HUD_MODULES_BAR_HEIGHT: f32 = 26.0;
 /// Threshold (seconds) below which an active module timer shows a low-time warning color.
 pub const HUD_MODULE_LOW_TIME_SECONDS: f32 = 3.0;
+/// Width of the bottom-left Pilot `SYS // ACTIVE` badge matching `Screenshot.jpeg`.
+pub const HUD_PILOT_BADGE_WIDTH: f32 = 108.0;
+/// Height of the bottom-left Pilot `SYS // ACTIVE` badge matching `Screenshot.jpeg`.
+pub const HUD_PILOT_BADGE_HEIGHT: f32 = 124.0;
+/// Height of the `SYS // ACTIVE` footer band inside the Pilot badge.
+pub const HUD_PILOT_FOOTER_HEIGHT: f32 = 24.0;
 
 const HUD_HEADER_BG: Color = Color::new(0.06, 0.07, 0.09, 0.92);
 const HUD_HEADER_SUB_BG: Color = Color::new(0.08, 0.09, 0.11, 0.72);
@@ -146,6 +154,17 @@ pub struct ActiveModulesHudData {
     pub bar_height: f32,
 }
 
+/// Pure geometry and status copy for the bottom-left Pilot `SYS // ACTIVE` badge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PilotBadgeHudLayout {
+    pub box_rect: Rect,
+    pub portrait_rect: Rect,
+    pub footer_rect: Rect,
+    pub status_text: &'static str,
+    pub status: IntegrityStatus,
+    pub is_active: bool,
+}
+
 /// Complete pure HUD layout snapshot derived from [`GameState`], decoupled from Macroquad draw calls.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HudLayout {
@@ -156,6 +175,7 @@ pub struct HudLayout {
     pub integrity: IntegrityHudLayout,
     pub combo: ComboHudLayout,
     pub modules: ActiveModulesHudData,
+    pub pilot_badge: PilotBadgeHudLayout,
 }
 
 /// Canonical display priority for active timed modules matching `Screenshot.jpeg`
@@ -280,6 +300,9 @@ pub fn compute_hud_layout(state: &GameState) -> HudLayout {
         bar_height: HUD_MODULES_BAR_HEIGHT,
     };
 
+    // Bottom-left: Pilot SYS // ACTIVE tactical badge matching Screenshot.jpeg
+    let pilot_badge = compute_pilot_badge_layout(state);
+
     HudLayout {
         top_band,
         header_divider_y,
@@ -288,6 +311,38 @@ pub fn compute_hud_layout(state: &GameState) -> HudLayout {
         integrity,
         combo,
         modules,
+        pilot_badge,
+    }
+}
+
+fn compute_pilot_badge_layout(state: &GameState) -> PilotBadgeHudLayout {
+    let left_wall_outer = state.playfield.left_wall().left();
+    let max_w = (left_wall_outer - 22.0).max(76.0);
+    let badge_w = HUD_PILOT_BADGE_WIDTH.min(max_w);
+    let badge_h = HUD_PILOT_BADGE_HEIGHT;
+    let badge_x = 14.0_f32.min((left_wall_outer - badge_w - 8.0).max(4.0));
+    let badge_y = (VIRTUAL_HEIGHT - badge_h - 12.0).max(HUD_TOP_BAND_HEIGHT + 12.0);
+
+    let box_rect = Rect::new(badge_x, badge_y, badge_w, badge_h);
+    let footer_h = HUD_PILOT_FOOTER_HEIGHT.min(badge_h * 0.25);
+    let portrait_h = (badge_h - footer_h).max(16.0);
+    let portrait_rect = Rect::new(box_rect.x + 4.0, box_rect.y + 4.0, (box_rect.width - 8.0).max(8.0), (portrait_h - 6.0).max(8.0));
+    let footer_rect = Rect::new(box_rect.x, box_rect.bottom() - footer_h, box_rect.width, footer_h);
+
+    let status = state.integrity_status();
+    let (status_text, is_active) = match (state.phase, status) {
+        (GamePhase::GameOver, _) | (_, IntegrityStatus::Depleted) => ("SYS // OFFLINE", false),
+        (GamePhase::Paused, _) => ("SYS // STANDBY", true),
+        _ => ("SYS // ACTIVE", true),
+    };
+
+    PilotBadgeHudLayout {
+        box_rect,
+        portrait_rect,
+        footer_rect,
+        status_text,
+        status,
+        is_active,
     }
 }
 
@@ -404,13 +459,21 @@ fn to_mq_color(rgba: Rgba) -> Color {
 
 /// Draws the complete HUD matching the `Screenshot.jpeg` layout in virtual canvas coordinates.
 pub fn render_hud(state: &GameState) {
+    render_hud_with_assets(state, None);
+}
+
+/// Draws the complete HUD including the bottom-left Pilot `SYS // ACTIVE` badge and
+/// GPU shader glow accents when `assets` is provided.
+pub fn render_hud_with_assets(state: &GameState, assets: Option<&RenderAssets>) {
     let layout = compute_hud_layout(state);
+    let shaders = assets.map(|a| &a.shaders);
 
     render_top_header_band(&layout);
     render_score_section(&layout.score, layout.header_divider_y, layout.top_band.bottom());
-    render_sector_section(&layout.sector, layout.header_divider_y);
-    render_system_integrity(&layout.integrity, layout.header_divider_y);
-    render_combo_box(&layout.combo);
+    render_sector_section(&layout.sector, layout.header_divider_y, shaders);
+    render_system_integrity(&layout.integrity, layout.header_divider_y, shaders);
+    render_combo_box(&layout.combo, shaders);
+    render_pilot_badge(&layout.pilot_badge, assets);
     render_active_modules_bar(&layout.modules);
 }
 
@@ -505,7 +568,11 @@ fn render_score_section(score: &ScoreHudData, divider_y: f32, band_bottom: f32) 
     );
 }
 
-fn render_sector_section(sector: &SectorProgressHudLayout, divider_y: f32) {
+fn render_sector_section(
+    sector: &SectorProgressHudLayout,
+    divider_y: f32,
+    shaders: Option<&GlowShaderSet>,
+) {
     // Top-center row 1: Sector title
     let header_font = 24.0;
     let header_dims = measure_text(&sector.header_text, None, header_font as u16, 1.0);
@@ -569,6 +636,32 @@ fn render_sector_section(sector: &SectorProgressHudLayout, divider_y: f32) {
 
     // Vertical leading-edge marker notch extending slightly above and below the bar
     if let Some(mx) = sector.marker_x {
+        if let Some(sh) = shaders {
+            let fill = sector.fill_rect;
+            if fill.width > 4.0 {
+                sh.draw_strip_glow(
+                    fill.x - 4.0,
+                    track.y - 6.0,
+                    fill.width + 8.0,
+                    track.height + 12.0,
+                    Color::new(1.0, 0.64, 0.18, 0.45),
+                    false,
+                    4.2,
+                    2.6,
+                    0.06,
+                );
+            }
+            sh.draw_radial_glow(
+                mx,
+                track.center().y,
+                16.0,
+                Color::new(1.0, 0.74, 0.28, 0.72),
+                2.8,
+                0.70,
+                4.2,
+                0.10,
+            );
+        }
         draw_line(
             mx,
             track.top() - 4.0,
@@ -604,7 +697,11 @@ fn render_sector_section(sector: &SectorProgressHudLayout, divider_y: f32) {
     );
 }
 
-fn render_system_integrity(integrity: &IntegrityHudLayout, header_divider_y: f32) {
+fn render_system_integrity(
+    integrity: &IntegrityHudLayout,
+    header_divider_y: f32,
+    shaders: Option<&GlowShaderSet>,
+) {
     let label_font = 20.0;
     let label_dims = measure_text(integrity.label, None, label_font as u16, 1.0);
     let label_color = match integrity.status {
@@ -636,6 +733,23 @@ fn render_system_integrity(integrity: &IntegrityHudLayout, header_divider_y: f32
     for slot in &integrity.slots {
         let [t, bl, br] = slot.outer_triangle.map(to_mq_vec);
         if slot.active {
+            // Luminous GPU radial bloom behind active integrity triangles
+            if let Some(sh) = shaders {
+                let glow_col = match integrity.status {
+                    IntegrityStatus::Critical => Color::new(1.0, 0.30, 0.16, 0.62),
+                    _ => Color::new(1.0, 0.66, 0.18, 0.50),
+                };
+                sh.draw_radial_glow(
+                    slot.bounds.center().x,
+                    slot.bounds.center().y + 1.0,
+                    slot.bounds.width * 1.15,
+                    glow_col,
+                    2.8,
+                    0.45,
+                    if integrity.status == IntegrityStatus::Critical { 7.0 } else { 2.4 },
+                    if integrity.status == IntegrityStatus::Critical { 0.20 } else { 0.06 },
+                );
+            }
             // Subtle outer halo echoing Screenshot.jpeg's illuminated amber triangles
             let glow_t = vec2(t.x, t.y - 2.0);
             let glow_bl = vec2(bl.x - 2.0, bl.y + 1.5);
@@ -654,7 +768,7 @@ fn render_system_integrity(integrity: &IntegrityHudLayout, header_divider_y: f32
     }
 }
 
-fn render_combo_box(combo: &ComboHudLayout) {
+fn render_combo_box(combo: &ComboHudLayout, shaders: Option<&GlowShaderSet>) {
     let b = combo.box_rect;
     let border_color = if combo.is_active {
         HUD_ACCENT_AMBER
@@ -679,6 +793,18 @@ fn render_combo_box(combo: &ComboHudLayout) {
 
     // Subtle outer glow when a multi-hit combo is active
     if combo.is_active {
+        if let Some(sh) = shaders {
+            sh.draw_radial_glow(
+                b.center().x,
+                b.center().y,
+                b.width.max(b.height) * 0.92,
+                Color::new(1.0, 0.62, 0.16, 0.34),
+                2.4,
+                0.28,
+                3.6,
+                0.10,
+            );
+        }
         draw_rectangle_lines(
             b.x - 1.5,
             b.y - 1.5,
@@ -759,6 +885,101 @@ fn render_combo_box(combo: &ComboHudLayout) {
             HUD_ACCENT_AMBER,
         );
     }
+}
+
+/// Renders the bottom-left Pilot `SYS // ACTIVE` tactical monitor badge matching `Screenshot.jpeg`.
+fn render_pilot_badge(badge: &PilotBadgeHudLayout, assets: Option<&RenderAssets>) {
+    let b = badge.box_rect;
+    let p = badge.portrait_rect;
+    let f = badge.footer_rect;
+
+    let accent = match (badge.is_active, badge.status) {
+        (false, _) | (_, IntegrityStatus::Depleted) => HUD_CRITICAL_RED,
+        (true, IntegrityStatus::Critical) => Color::new(1.0, 0.48, 0.22, 1.0),
+        (true, _) => HUD_ACCENT_AMBER,
+    };
+    let glow_rgb = match (badge.is_active, badge.status) {
+        (false, _) | (_, IntegrityStatus::Depleted) => [0.96, 0.32, 0.20],
+        (true, IntegrityStatus::Critical) => [1.0, 0.50, 0.20],
+        (true, _) => [0.82, 0.88, 0.96],
+    };
+
+    // Translucent dark tactical glass housing
+    draw_rectangle(b.x, b.y, b.width, b.height, Color::new(0.06, 0.08, 0.10, 0.88));
+    draw_rectangle_lines(
+        b.x,
+        b.y,
+        b.width,
+        b.height,
+        1.2,
+        Color::new(0.42, 0.48, 0.56, 0.72),
+    );
+
+    // Subtle footer strip backing + separator rail
+    draw_rectangle(f.x, f.y, f.width, f.height, Color::new(0.05, 0.06, 0.08, 0.94));
+    draw_line(
+        f.left() + 4.0,
+        f.top(),
+        f.right() - 4.0,
+        f.top(),
+        1.0,
+        Color::new(accent.r, accent.g, accent.b, 0.55),
+    );
+
+    // Technical line-art aviator/pilot helmet sprite with tactical scanline & phosphor shader
+    if let Some(a) = assets {
+        a.shaders.draw_holo_texture(
+            &a.textures.pilot_portrait,
+            p.x,
+            p.y,
+            p.width,
+            p.height,
+            WHITE,
+            glow_rgb,
+            0.85,
+        );
+        // Subtle status glow behind the bottom status strip
+        a.shaders.draw_strip_glow(
+            f.x + 6.0,
+            f.y + 2.0,
+            (f.width - 12.0).max(4.0),
+            (f.height - 4.0).max(4.0),
+            Color::new(accent.r, accent.g, accent.b, 0.30),
+            false,
+            3.4,
+            2.4,
+            0.08,
+        );
+    } else {
+        // Minimal geometric fallback if called without GPU assets
+        let cx = p.center().x;
+        let cy = p.center().y;
+        let r = p.width.min(p.height) * 0.32;
+        draw_circle_lines(cx, cy, r, 1.5, HUD_TEXT_PRIMARY);
+    }
+
+    // Crisp outer tactical corner L-brackets matching Screenshot.jpeg
+    let arm = 12.0;
+    let brk_col = Color::new(0.84, 0.89, 0.95, 0.92);
+    // Top-left
+    draw_line(b.left() - 1.0, b.top() - 1.0, b.left() + arm, b.top() - 1.0, 2.0, brk_col);
+    draw_line(b.left() - 1.0, b.top() - 1.0, b.left() - 1.0, b.top() + arm, 2.0, brk_col);
+    // Top-right
+    draw_line(b.right() + 1.0, b.top() - 1.0, b.right() - arm, b.top() - 1.0, 2.0, brk_col);
+    draw_line(b.right() + 1.0, b.top() - 1.0, b.right() + 1.0, b.top() + arm, 2.0, brk_col);
+    // Bottom-left
+    draw_line(b.left() - 1.0, b.bottom() + 1.0, b.left() + arm, b.bottom() + 1.0, 2.0, brk_col);
+    draw_line(b.left() - 1.0, b.bottom() + 1.0, b.left() - 1.0, b.bottom() - arm, 2.0, brk_col);
+    // Bottom-right
+    draw_line(b.right() + 1.0, b.bottom() + 1.0, b.right() - arm, b.bottom() + 1.0, 2.0, brk_col);
+    draw_line(b.right() + 1.0, b.bottom() + 1.0, b.right() + 1.0, b.bottom() - arm, 2.0, brk_col);
+
+    // Status label ("SYS // ACTIVE") centered inside the footer band
+    let font_size = 14.0;
+    let dims = measure_text(badge.status_text, None, font_size as u16, 1.0);
+    let tx = f.center().x - dims.width * 0.5;
+    let ty = f.center().y + dims.offset_y * 0.45;
+    draw_text(badge.status_text, tx, ty, font_size, accent);
 }
 
 fn render_active_modules_bar(modules: &ActiveModulesHudData) {
