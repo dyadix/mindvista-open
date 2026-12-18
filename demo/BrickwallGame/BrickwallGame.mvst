@@ -303,6 +303,7 @@
           "mid": "00000026",
           "title": "Visual polish, industrial effects \u0026 audio (post-MVP)",
           "type": "Task",
+          "status": "Ready",
           "crafted_by": "agent",
           "children": [
             {
@@ -310,18 +311,21 @@
                 "mid": "00000027",
                 "title": "Add particle effects and impact feedback (brick debris, sparks, ball glow trail, floating +200 / IMPACT // CRUSH popups, subtle screen shake)",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node2": {
                 "mid": "00000028",
                 "title": "Replace primitive shapes with industrial sprites/textures (metallic frame, pipes, textured bricks, pilot SYS // ACTIVE badge) and glow shaders",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               },
               "node3": {
                 "mid": "00000029",
                 "title": "Add arcade sound effects (bounce, brick crack/break, laser fire, power-up pickup) and optional background audio with mute toggle",
                 "type": "Task",
+                "status": "Ready",
                 "crafted_by": "agent"
               }
             }
