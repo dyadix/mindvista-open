@@ -1,8 +1,9 @@
 //! Brickwall Game core library.
 //!
-//! Pure game logic modules (`game`, `physics`, `levels`, `powerups`) are decoupled
+//! Pure game logic modules (`audio`, `game`, `physics`, `levels`, `powerups`) are decoupled
 //! from Macroquad rendering (`render`) so simulation logic can be tested headlessly.
 
+pub mod audio;
 pub mod game;
 pub mod levels;
 pub mod physics;
@@ -246,7 +247,7 @@ mod tests {
     fn input_latch_preserves_edges_across_zero_step_frames_and_avoids_double_fire() {
         let mut latch = InputLatch::default();
 
-        // Frame 1 (0 steps executed): user presses launch/pause/restart/title and moves pointer.
+        // Frame 1 (0 steps executed): user presses launch/pause/restart/title/audio toggles and moves pointer.
         latch.push_frame_input(InputState {
             move_left: true,
             move_right: false,
@@ -256,6 +257,8 @@ mod tests {
             pause_pressed: true,
             restart_pressed: true,
             return_to_title_pressed: true,
+            mute_toggle_pressed: true,
+            music_toggle_pressed: true,
         });
 
         // Frame 2 (before step runs): keys released, pointer stationary.
@@ -268,6 +271,8 @@ mod tests {
             pause_pressed: false,
             restart_pressed: false,
             return_to_title_pressed: false,
+            mute_toggle_pressed: false,
+            music_toggle_pressed: false,
         });
 
         // Wait — keyboard move_left cleared pointer_x; let's check both behaviors explicitly:
@@ -278,6 +283,8 @@ mod tests {
         assert!(step1.pause_pressed);
         assert!(step1.restart_pressed);
         assert!(step1.return_to_title_pressed);
+        assert!(step1.mute_toggle_pressed);
+        assert!(step1.music_toggle_pressed);
         assert_eq!(step1.pointer_x, None);
 
         // Step 2 in the same multi-step catch-up frame: continuous input persists, edges do not.
@@ -287,6 +294,8 @@ mod tests {
         assert!(!step2.pause_pressed);
         assert!(!step2.restart_pressed);
         assert!(!step2.return_to_title_pressed);
+        assert!(!step2.mute_toggle_pressed);
+        assert!(!step2.music_toggle_pressed);
 
         // Pointer move latched across a 0-step frame without keyboard override survives to step.
         latch.push_frame_input(InputState {

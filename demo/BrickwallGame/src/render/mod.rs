@@ -23,7 +23,7 @@ pub use environment::{
 };
 
 pub use hud::{
-    ActiveModulesHudData, BoostBadgeLayout, ComboHudLayout, HUD_COMBO_BOX_HEIGHT,
+    ActiveModulesHudData, AudioHudData, BoostBadgeLayout, ComboHudLayout, HUD_COMBO_BOX_HEIGHT,
     HUD_COMBO_BOX_WIDTH, HUD_COMBO_CHAMFER_SIZE, HUD_INTEGRITY_ICON_GAP,
     HUD_INTEGRITY_ICON_HEIGHT, HUD_INTEGRITY_ICON_WIDTH, HUD_MARGIN_X, HUD_MODULE_LOW_TIME_SECONDS,
     HUD_MODULES_BAR_HEIGHT, HUD_PILOT_BADGE_HEIGHT, HUD_PILOT_BADGE_WIDTH,
@@ -573,5 +573,30 @@ mod tests {
         assert!(MSL_RADIAL_GLOW.contains("u_params"));
         assert!(MSL_STRIP_GLOW.contains("u_params"));
         assert!(MSL_HOLO_BADGE.contains("u_tint"));
+    }
+
+    #[test]
+    fn hud_audio_status_pill_fits_top_band_without_overlapping_progress_or_playfield() {
+        let mut state = GameState::new();
+        let hud_on = compute_hud_layout(&state);
+        assert!(!hud_on.audio.muted);
+        assert!(hud_on.audio.music_enabled);
+        assert!(hud_on.audio.full_text.contains("AUDIO // ON [M]"));
+        assert!(hud_on.audio.full_text.contains("BGM: ON [B]"));
+        assert!(hud_on.audio.bounds.top() >= hud_on.header_divider_y);
+        assert!(hud_on.audio.bounds.bottom() <= hud_on.top_band.bottom());
+        assert!(hud_on.audio.bounds.bottom() <= state.playfield.top_wall().top());
+        assert!(hud_on.audio.bounds.left() > hud_on.sector.track_rect.right() + 48.0);
+        assert!(hud_on.audio.bounds.right() <= VIRTUAL_WIDTH);
+
+        state.toggle_music();
+        let hud_sfx = compute_hud_layout(&state);
+        assert!(hud_sfx.audio.full_text.contains("SFX ONLY"));
+        assert!(hud_sfx.audio.full_text.contains("BGM: OFF [B]"));
+
+        state.toggle_mute();
+        let hud_muted = compute_hud_layout(&state);
+        assert!(hud_muted.audio.muted);
+        assert_eq!(hud_muted.audio.full_text, "AUDIO // MUTED [M]");
     }
 }

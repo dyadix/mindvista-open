@@ -251,8 +251,9 @@ fn build_title_overlay(state: &GameState, area: Rect) -> OverlayLayout {
         title: "BRICKWALL GAME".to_string(),
         lines,
         progress_bar: None,
-        controls_hint: "MOVE: A/D, ARROWS, MOUSE   LAUNCH/FIRE: SPACE / CLICK   PAUSE: P / ESC"
-            .to_string(),
+        controls_hint:
+            "MOVE: A/D, ARROWS, MOUSE   LAUNCH/FIRE: SPACE / CLICK   PAUSE: P / ESC   M: MUTE   B: BGM"
+                .to_string(),
         launch_restart_ready: true,
     }
 }
@@ -304,7 +305,8 @@ fn build_paused_overlay(state: &GameState, area: Rect) -> OverlayLayout {
         title: "PAUSED".to_string(),
         lines,
         progress_bar: None,
-        controls_hint: "P / ESC: RESUME   R: RESTART   BACKSPACE: TITLE".to_string(),
+        controls_hint:
+            "P / ESC: RESUME   R: RESTART   BACKSPACE: TITLE   M: MUTE   B: BGM".to_string(),
         launch_restart_ready: true,
     }
 }

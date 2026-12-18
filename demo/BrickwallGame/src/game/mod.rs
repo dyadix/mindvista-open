@@ -39,6 +39,7 @@ pub use timestep::{
 };
 pub use viewport::{VIRTUAL_ASPECT_RATIO, VirtualViewport};
 
+use crate::audio::{AudioEventQueue, AudioSettings, SoundEffect};
 use crate::levels::{
     Brick, NextSectorTarget, SectorCatalog, SectorClearTransition, SectorDefinition,
     SectorProgress, SectorProgressionConfig, resolve_next_sector,
@@ -74,6 +75,10 @@ pub struct InputState {
     pub pause_pressed: bool,
     pub restart_pressed: bool,
     pub return_to_title_pressed: bool,
+    /// Edge press (`M`) toggling master audio mute.
+    pub mute_toggle_pressed: bool,
+    /// Edge press (`B`) toggling optional looping background audio.
+    pub music_toggle_pressed: bool,
 }
 
 /// Default paddle width in virtual units.
@@ -305,6 +310,8 @@ pub struct GameState {
     pub integrity: u8,
     pub max_integrity: u8,
     pub effects: ImpactEffects,
+    pub audio_settings: AudioSettings,
+    pub audio: AudioEventQueue,
 }
 
 impl GameState {
@@ -364,6 +371,8 @@ impl GameState {
             integrity: INITIAL_INTEGRITY,
             max_integrity: DEFAULT_MAX_INTEGRITY,
             effects: ImpactEffects::new(),
+            audio_settings: AudioSettings::new(),
+            audio: AudioEventQueue::new(),
         }
     }
 
@@ -389,6 +398,22 @@ impl GameState {
             .can_restart_from_game_over_with_launch(self.phase)
     }
 
+    /// Toggles master audio mute (`M`) and returns the new `muted` state.
+    pub fn toggle_mute(&mut self) -> bool {
+        let muted = self.audio_settings.toggle_mute();
+        if !muted {
+            self.audio.push_centered(SoundEffect::UiToggle);
+        }
+        muted
+    }
+
+    /// Toggles optional looping background audio (`B`) and returns the new `music_enabled` state.
+    pub fn toggle_music(&mut self) -> bool {
+        let enabled = self.audio_settings.toggle_music();
+        self.audio.push_centered(SoundEffect::UiToggle);
+        enabled
+    }
+
     /// Transitions from [`GamePhase::Title`] into [`GamePhase::Serving`] to begin a session.
     ///
     /// Returns `false` if the game is not currently on the Title screen.
@@ -402,6 +427,7 @@ impl GameState {
         }
         self.paddle.velocity_x = 0.0;
         self.transition_phase(GamePhase::Serving, TransitionReason::StartGame);
+        self.audio.push_centered(SoundEffect::UiToggle);
         true
     }
 
@@ -416,6 +442,7 @@ impl GameState {
         }
         self.paddle.velocity_x = 0.0;
         self.transition_phase(GamePhase::Paused, TransitionReason::Pause);
+        self.audio.push_centered(SoundEffect::UiToggle);
         true
     }
 
@@ -434,6 +461,7 @@ impl GameState {
             .resolve_resume_phase(has_free_ball)
             .into_phase();
         self.transition_phase(target, TransitionReason::Resume);
+        self.audio.push_centered(SoundEffect::UiToggle);
         true
     }
 
@@ -603,6 +631,8 @@ impl GameState {
         }
         for (pos, vel) in launch_events {
             self.effects.on_ball_launch(pos, vel);
+            self.audio
+                .push_at_x(SoundEffect::BallLaunch, pos.x, &self.playfield);
         }
         launched
     }
@@ -779,6 +809,13 @@ impl GameState {
             self.lasers_fired = self.lasers_fired.saturating_add(fired as u32);
             self.laser_cooldown = self.module_effects.laser_cooldown_for_stacks(stacks);
             self.effects.on_laser_fired(&muzzles);
+            self.audio.push_at_x(
+                SoundEffect::LaserFire {
+                    volley_size: fired.min(u8::MAX as usize) as u8,
+                },
+                self.paddle.center_x(),
+                &self.playfield,
+            );
         }
         fired
     }
@@ -787,6 +824,13 @@ impl GameState {
     pub fn update(&mut self, dt: f32, input: &InputState) {
         if !dt.is_finite() || dt <= 0.0 {
             return;
+        }
+
+        if input.mute_toggle_pressed {
+            self.toggle_mute();
+        }
+        if input.music_toggle_pressed {
+            self.toggle_music();
         }
 
         self.state_machine.sync_external_phase(self.phase);
@@ -938,6 +982,13 @@ impl GameState {
             &outcome,
             &self.playfield,
         );
+        self.audio.push_at_x(
+            SoundEffect::PowerUpPickup {
+                kind: collected.kind,
+            },
+            collected.position.x,
+            &self.playfield,
+        );
         self.last_module_outcomes.push(outcome);
     }
 
@@ -973,6 +1024,17 @@ impl GameState {
                     true,
                     destroyed_count >= 2,
                 );
+                let sfx = if hit.outcome.is_destroyed() {
+                    SoundEffect::BrickBreak {
+                        kind: hit.brick_kind,
+                        combo: self.score.combo_multiplier,
+                    }
+                } else {
+                    SoundEffect::BrickCrack {
+                        kind: hit.brick_kind,
+                    }
+                };
+                self.audio.push_at_x(sfx, contact.x, &self.playfield);
             }
             if hit.outcome.is_destroyed() {
                 self.try_spawn_powerup_for_brick(hit.brick_index);
@@ -1006,6 +1068,8 @@ impl GameState {
                 let pt = Vec2::new(self.playfield.left(), ball.position.y);
                 bounce_points.push(Vec2::new(self.playfield.left() + ball.radius, ball.position.y));
                 self.effects.on_wall_bounce(pt, Vec2::new(1.0, 0.0));
+                self.audio
+                    .push_at_x(SoundEffect::WallBounce, pt.x, &self.playfield);
                 had_impact = true;
             }
             if events.hit_right_wall {
@@ -1015,12 +1079,16 @@ impl GameState {
                     ball.position.y,
                 ));
                 self.effects.on_wall_bounce(pt, Vec2::new(-1.0, 0.0));
+                self.audio
+                    .push_at_x(SoundEffect::WallBounce, pt.x, &self.playfield);
                 had_impact = true;
             }
             if events.hit_top_wall {
                 let pt = Vec2::new(ball.position.x, self.playfield.top());
                 bounce_points.push(Vec2::new(ball.position.x, self.playfield.top() + ball.radius));
                 self.effects.on_wall_bounce(pt, Vec2::new(0.0, 1.0));
+                self.audio
+                    .push_at_x(SoundEffect::WallBounce, pt.x, &self.playfield);
                 had_impact = true;
             }
 
@@ -1040,6 +1108,14 @@ impl GameState {
                             self.paddle.bounds.top() - ball.radius,
                         ));
                         self.effects.on_paddle_bounce(contact_pt, ball.velocity);
+                        let half_w = (self.paddle.bounds.width * 0.5).max(1.0);
+                        let hit_offset =
+                            ((contact_x - self.paddle.bounds.center().x) / half_w).clamp(-1.0, 1.0);
+                        self.audio.push_at_x(
+                            SoundEffect::PaddleBounce { hit_offset },
+                            contact_x,
+                            &self.playfield,
+                        );
                         had_impact = true;
                     }
                     BallContactEvent::Brick {
@@ -1066,6 +1142,15 @@ impl GameState {
                                 false,
                                 step_destroyed_count >= 2,
                             );
+                            let sfx = if destroyed {
+                                SoundEffect::BrickBreak {
+                                    kind: brick.kind,
+                                    combo: self.score.combo_multiplier,
+                                }
+                            } else {
+                                SoundEffect::BrickCrack { kind: brick.kind }
+                            };
+                            self.audio.push_at_x(sfx, contact_pt.x, &self.playfield);
                             had_impact = true;
                             if destroyed
                                 && let Some(pickup) = try_spawn_powerup_from_brick(
@@ -1110,6 +1195,13 @@ impl GameState {
                 self.balls.remove(idx);
                 self.effects
                     .on_ball_missed(miss_x, &self.playfield, will_lose_life);
+                self.audio.push_at_x(
+                    SoundEffect::BallMiss {
+                        life_lost: will_lose_life,
+                    },
+                    miss_x,
+                    &self.playfield,
+                );
             }
             if self.balls.is_empty() {
                 self.handle_ball_loss();
@@ -1179,6 +1271,7 @@ impl GameState {
         self.paddle.velocity_x = 0.0;
         self.sector_clear = None;
         self.transition_phase(GamePhase::GameOver, TransitionReason::IntegrityDepleted);
+        self.audio.push_centered(SoundEffect::GameOver);
     }
 
     fn trigger_sector_clear(&mut self) {
@@ -1195,6 +1288,7 @@ impl GameState {
             &self.progression,
         ));
         self.transition_phase(GamePhase::SectorClear, TransitionReason::SectorCleared);
+        self.audio.push_centered(SoundEffect::SectorClear);
     }
 }
 

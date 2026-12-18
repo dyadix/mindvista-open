@@ -4,7 +4,7 @@ Cross-platform desktop brick-breaker arcade game written in **Rust** with **Macr
 
 - **Supported platforms:** Desktop only — **Linux** (X11 & Wayland), **Windows** (MSVC & GNU), and **macOS** (Apple Silicon & Intel). Touch controls are disabled.
 - **Self-contained binary:** Built-in industrial sector blueprints under `assets/sectors/` are embedded at compile time (`include_str!`), so the compiled executable runs from any working directory without external asset files.
-- **Decoupled architecture:** Pure game logic (`game`, `physics`, `levels`, `powerups`) is decoupled from Macroquad rendering (`render`, gated by the default `render` Cargo feature) so simulation tests run headlessly without a GPU or display server.
+- **Decoupled architecture:** Pure game logic (`audio`, `game`, `physics`, `levels`, `powerups`) is decoupled from Macroquad rendering (`render`, gated by the default `render` Cargo feature) so simulation and audio synthesis/mixing tests run headlessly without a GPU or display server.
 
 ---
 
@@ -33,6 +33,7 @@ Runtime shared libraries required on minimal Linux installations:
   - Debian / Ubuntu: `sudo apt install libwayland-client0 libwayland-egl1 libegl1 libxkbcommon0 libdecor-0-0`
   - Fedora: `sudo dnf install wayland-libs-client wayland-libs-egl mesa-libEGL libxkbcommon libdecor`
   - Arch Linux: `sudo pacman -S wayland mesa libxkbcommon libdecor`
+- **Audio (optional runtime shared library):** `libpulse-simple.so.0` (PulseAudio / PipeWire-Pulse, preferred) or `libasound.so.2` (ALSA fallback), dynamically loaded at runtime — no `libasound2-dev` or `pkg-config` needed at compile time. If neither is available, audio degrades silently without error.
 
 Build and run:
 
@@ -152,8 +153,18 @@ BRICKWALL_SMOKE_RESIZE=1600x720,800x600,600x800,1280x720 \
 | Move paddle | `Left` / `Right`, `A` / `D`, or horizontal mouse movement |
 | Start / Serve ball / Fire `LASER [EXT]` | `Space`, `Enter`, or Left Mouse Button (hold to sustain laser fire) |
 | Pause / Resume | `Esc` or `P` |
+| Mute / Unmute all audio | `M` |
+| Toggle background audio (BGM) | `B` |
 | Restart run | `R` |
 | Return to Title (from Pause / Game Over) | `Backspace` (or `Esc` on Game Over) |
+
+---
+
+## Arcade Audio & Mute Controls
+
+- **Self-contained procedural audio:** All arcade sound effects (wall & paddle bounces, ball launch, material-distinct brick cracks and combo-pitched brick shatters, steel-grate deflection clangs, `LASER [EXT]` volleys, power-up pickup arpeggios, ball miss, Sector Clear fanfare, Game Over cadence) and an optional seamless 8-second looping industrial synth background track are synthesized procedurally into 44.1 kHz stereo PCM with zero external sound files.
+- **In-game controls:** Press `M` at any time to mute/unmute all audio, or `B` to toggle background music independently while keeping arcade SFX active. The live audio state (`AUDIO // ON [M]  BGM: ON [B]`, `SFX ONLY`, or `MUTED`) is displayed in the top-right HUD band.
+- **Cross-platform playback:** Uses runtime-loaded PulseAudio/PipeWire-Pulse (`libpulse-simple.so.0`) with ALSA (`libasound.so.2`) fallback on Linux, native `winmm.dll` (`waveOut`) on Windows, and native `AudioToolbox.framework` (`AudioQueue`) on macOS. Set `BRICKWALL_DISABLE_AUDIO=1` to force silent no-op audio during headless or automated runs.
 
 ---
 

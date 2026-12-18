@@ -165,6 +165,18 @@ pub struct PilotBadgeHudLayout {
     pub is_active: bool,
 }
 
+/// Pure layout and copy for the top-right row-2 industrial Audio / Mute & BGM status readout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioHudData {
+    pub bounds: Rect,
+    pub label: &'static str,
+    pub status_text: &'static str,
+    pub bgm_text: &'static str,
+    pub full_text: String,
+    pub muted: bool,
+    pub music_enabled: bool,
+}
+
 /// Complete pure HUD layout snapshot derived from [`GameState`], decoupled from Macroquad draw calls.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HudLayout {
@@ -173,6 +185,7 @@ pub struct HudLayout {
     pub score: ScoreHudData,
     pub sector: SectorProgressHudLayout,
     pub integrity: IntegrityHudLayout,
+    pub audio: AudioHudData,
     pub combo: ComboHudLayout,
     pub modules: ActiveModulesHudData,
     pub pilot_badge: PilotBadgeHudLayout,
@@ -272,8 +285,11 @@ pub fn compute_hud_layout(state: &GameState) -> HudLayout {
         marker_x,
     };
 
-    // Top-right: System Integrity icons
+    // Top-right row 1: System Integrity icons
     let integrity = compute_integrity_layout(state, header_divider_y);
+
+    // Top-right row 2: Compact industrial Audio / Mute & BGM indicator
+    let audio = compute_audio_hud_layout(state, header_divider_y, top_band_h);
 
     // Right margin: Combo box + optional score boost badge
     let combo = compute_combo_layout(state, top_band_h);
@@ -309,9 +325,45 @@ pub fn compute_hud_layout(state: &GameState) -> HudLayout {
         score,
         sector,
         integrity,
+        audio,
         combo,
         modules,
         pilot_badge,
+    }
+}
+
+fn compute_audio_hud_layout(
+    state: &GameState,
+    header_divider_y: f32,
+    top_band_h: f32,
+) -> AudioHudData {
+    let settings = state.audio_settings;
+    let status_text = settings.hud_status_label();
+    let bgm_text = if settings.muted || !settings.music_enabled {
+        "BGM: OFF [B]"
+    } else {
+        "BGM: ON [B]"
+    };
+    let full_text = if settings.muted {
+        "AUDIO // MUTED [M]".to_string()
+    } else {
+        format!("AUDIO // {status_text} [M]  {bgm_text}")
+    };
+
+    let row2_h = (top_band_h - header_divider_y).max(16.0);
+    let box_h = (row2_h - 10.0).clamp(18.0, 24.0);
+    let box_w = if settings.muted { 190.0 } else { 296.0 };
+    let box_x = VIRTUAL_WIDTH - HUD_MARGIN_X - box_w;
+    let box_y = header_divider_y + (row2_h - box_h) * 0.5;
+
+    AudioHudData {
+        bounds: Rect::new(box_x, box_y, box_w, box_h),
+        label: "AUDIO //",
+        status_text,
+        bgm_text,
+        full_text,
+        muted: settings.muted,
+        music_enabled: settings.music_enabled,
     }
 }
 
@@ -472,6 +524,7 @@ pub fn render_hud_with_assets(state: &GameState, assets: Option<&RenderAssets>) 
     render_score_section(&layout.score, layout.header_divider_y, layout.top_band.bottom());
     render_sector_section(&layout.sector, layout.header_divider_y, shaders);
     render_system_integrity(&layout.integrity, layout.header_divider_y, shaders);
+    render_audio_status(&layout.audio);
     render_combo_box(&layout.combo, shaders);
     render_pilot_badge(&layout.pilot_badge, assets);
     render_active_modules_bar(&layout.modules);
@@ -766,6 +819,82 @@ fn render_system_integrity(
             draw_triangle_lines(t, bl, br, 1.5, empty_outline);
         }
     }
+}
+
+fn render_audio_status(audio: &AudioHudData) {
+    let b = audio.bounds;
+    let accent = if audio.muted {
+        HUD_CRITICAL_RED
+    } else {
+        HUD_ACCENT_AMBER
+    };
+    let border = if audio.muted {
+        HUD_DEPLETED_OUTLINE
+    } else {
+        Color::new(HUD_ACCENT_AMBER.r, HUD_ACCENT_AMBER.g, HUD_ACCENT_AMBER.b, 0.52)
+    };
+
+    draw_rectangle(b.x, b.y, b.width, b.height, HUD_PANEL_BG);
+    draw_rectangle(b.x, b.y, 3.0, b.height, accent);
+    draw_rectangle_lines(b.x, b.y, b.width, b.height, 1.0, border);
+
+    // Compact geometric speaker icon on the left side of the pill
+    let icon_x = b.x + 10.0;
+    let icon_cy = b.center().y;
+    let speaker_col = if audio.muted { HUD_MUTED } else { accent };
+    draw_rectangle(icon_x, icon_cy - 3.0, 4.0, 6.0, speaker_col);
+    draw_triangle(
+        vec2(icon_x + 3.5, icon_cy - 3.0),
+        vec2(icon_x + 8.5, icon_cy - 6.0),
+        vec2(icon_x + 8.5, icon_cy + 6.0),
+        speaker_col,
+    );
+    draw_triangle(
+        vec2(icon_x + 3.5, icon_cy + 3.0),
+        vec2(icon_x + 3.5, icon_cy - 3.0),
+        vec2(icon_x + 8.5, icon_cy + 6.0),
+        speaker_col,
+    );
+    if audio.muted {
+        draw_line(
+            icon_x - 1.0,
+            icon_cy - 6.0,
+            icon_x + 11.0,
+            icon_cy + 6.0,
+            1.8,
+            HUD_CRITICAL_RED,
+        );
+    } else {
+        draw_line(
+            icon_x + 11.0,
+            icon_cy - 3.0,
+            icon_x + 11.0,
+            icon_cy + 3.0,
+            1.3,
+            HUD_AMBER_HIGHLIGHT,
+        );
+        if audio.music_enabled {
+            draw_line(
+                icon_x + 14.0,
+                icon_cy - 5.0,
+                icon_x + 14.0,
+                icon_cy + 5.0,
+                1.3,
+                HUD_ACCENT_AMBER,
+            );
+        }
+    }
+
+    let font_size = 14.0;
+    let dims = measure_text(&audio.full_text, None, font_size as u16, 1.0);
+    let baseline = b.center().y + dims.offset_y * 0.45;
+    let text_x = (b.right() - dims.width - 8.0).max(icon_x + 19.0);
+    let text_col = if audio.muted {
+        HUD_CRITICAL_RED
+    } else {
+        HUD_TEXT_PRIMARY
+    };
+    draw_text(&audio.full_text, text_x, baseline, font_size, text_col);
 }
 
 fn render_combo_box(combo: &ComboHudLayout, shaders: Option<&GlowShaderSet>) {

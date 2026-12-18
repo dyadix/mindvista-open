@@ -135,6 +135,8 @@ pub struct InputLatch {
     pending_pause_pressed: bool,
     pending_restart_pressed: bool,
     pending_return_to_title_pressed: bool,
+    pending_mute_toggle_pressed: bool,
+    pending_music_toggle_pressed: bool,
 }
 
 impl InputLatch {
@@ -154,6 +156,8 @@ impl InputLatch {
         self.pending_pause_pressed |= raw.pause_pressed;
         self.pending_restart_pressed |= raw.restart_pressed;
         self.pending_return_to_title_pressed |= raw.return_to_title_pressed;
+        self.pending_mute_toggle_pressed |= raw.mute_toggle_pressed;
+        self.pending_music_toggle_pressed |= raw.music_toggle_pressed;
     }
 
     /// Produces the input snapshot for one fixed simulation step and consumes latched edges.
@@ -167,11 +171,15 @@ impl InputLatch {
             pause_pressed: self.pending_pause_pressed,
             restart_pressed: self.pending_restart_pressed,
             return_to_title_pressed: self.pending_return_to_title_pressed,
+            mute_toggle_pressed: self.pending_mute_toggle_pressed,
+            music_toggle_pressed: self.pending_music_toggle_pressed,
         };
         self.pending_launch_or_fire = false;
         self.pending_pause_pressed = false;
         self.pending_restart_pressed = false;
         self.pending_return_to_title_pressed = false;
+        self.pending_mute_toggle_pressed = false;
+        self.pending_music_toggle_pressed = false;
         input
     }
 }

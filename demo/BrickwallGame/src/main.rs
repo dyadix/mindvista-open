@@ -1,6 +1,7 @@
 use macroquad::miniquad::conf::{LinuxBackend, LinuxX11Gl, Platform};
 use macroquad::prelude::*;
 
+use brickwall_game::audio::AudioEngine;
 use brickwall_game::game::{
     FixedTimestep, GameState, HighScoreStore, InputLatch, InputState, VIRTUAL_HEIGHT,
     VIRTUAL_WIDTH, VirtualViewport,
@@ -163,6 +164,8 @@ fn read_desktop_input(
         pause_pressed: is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::P),
         restart_pressed: is_key_pressed(KeyCode::R),
         return_to_title_pressed: is_key_pressed(KeyCode::Backspace),
+        mute_toggle_pressed: is_key_pressed(KeyCode::M),
+        music_toggle_pressed: is_key_pressed(KeyCode::B),
     }
 }
 
@@ -190,6 +193,9 @@ async fn main() {
     let mut input_latch = InputLatch::default();
     let mut pointer_tracker = DesktopPointerTracker::default();
     let render_assets = render::RenderAssets::load();
+    let audio_engine = AudioEngine::start(state.audio_settings, state.phase);
+    let mut last_audio_settings = state.audio_settings;
+    let mut last_audio_phase = state.phase;
 
     loop {
         if let Some(limit) = smoke_frames
@@ -214,6 +220,15 @@ async fn main() {
                 let step_input = input_latch.take_step_input();
                 state.update(fixed_dt, &step_input);
             });
+
+            if state.audio_settings != last_audio_settings || state.phase != last_audio_phase {
+                audio_engine.sync_settings(state.audio_settings, state.phase);
+                last_audio_settings = state.audio_settings;
+                last_audio_phase = state.phase;
+            }
+            if !state.audio.is_empty() {
+                audio_engine.push_events(state.audio.drain());
+            }
 
             if state.score.has_unsaved_high_score() {
                 let _ = high_score_store.sync_score(&mut state.score);
