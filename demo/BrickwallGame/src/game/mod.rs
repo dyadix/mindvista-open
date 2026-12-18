@@ -1,11 +1,21 @@
 //! Top-level game state, entities, desktop input snapshot, and simulation facade.
 
+pub mod effects;
 pub mod highscore;
 pub mod integrity;
 pub mod scoring;
 pub mod state_machine;
 pub mod timestep;
 pub mod viewport;
+
+pub use effects::{
+    BALL_TRAIL_MAX_AGE, BALL_TRAIL_MIN_SAMPLE_DIST, BallTrail, BallTrailSample,
+    CRUSH_CALLOUT_COOLDOWN_SECONDS, CRUSH_COMBO_THRESHOLD, DEFAULT_EFFECTS_RNG_SEED,
+    DEFAULT_SHAKE_DECAY_RATE, DEFAULT_SHAKE_MAX_OFFSET_X, DEFAULT_SHAKE_MAX_OFFSET_Y,
+    DebrisParticle, EffectsRng, FloatingPopup, ImpactEffects, ImpactFlash, MAX_BALL_TRAIL_SAMPLES,
+    MAX_DEBRIS_PARTICLES, MAX_FLOATING_POPUPS, MAX_IMPACT_FLASHES, MAX_SPARK_PARTICLES, PopupKind,
+    ScreenShake, SparkKind, SparkParticle, clamp_popup_x, format_popup_points,
+};
 
 pub use highscore::{
     DESKTOP_APP_DIR, DesktopPlatform, HIGH_SCORE_FILE_VERSION, HIGH_SCORE_FILENAME, HighScoreError,
@@ -294,6 +304,7 @@ pub struct GameState {
     pub score: ScoreState,
     pub integrity: u8,
     pub max_integrity: u8,
+    pub effects: ImpactEffects,
 }
 
 impl GameState {
@@ -352,6 +363,7 @@ impl GameState {
             score: ScoreState::new(),
             integrity: INITIAL_INTEGRITY,
             max_integrity: DEFAULT_MAX_INTEGRITY,
+            effects: ImpactEffects::new(),
         }
     }
 
@@ -535,6 +547,7 @@ impl GameState {
         self.sector = sector;
         self.sector_clear = None;
         self.reset_playfield_entities();
+        self.effects.clear_all();
         true
     }
 
@@ -580,11 +593,16 @@ impl GameState {
     /// Launches every ball currently attached to the paddle and returns how many were launched.
     pub fn launch_attached_balls(&mut self) -> usize {
         let mut launched = 0;
+        let mut launch_events = Vec::new();
         for ball in &mut self.balls {
             if ball.attached_to_paddle {
                 ball.launch_from_paddle(&self.paddle, &self.ball_physics);
+                launch_events.push((ball.position, ball.velocity));
                 launched += 1;
             }
+        }
+        for (pos, vel) in launch_events {
+            self.effects.on_ball_launch(pos, vel);
         }
         launched
     }
@@ -753,9 +771,14 @@ impl GameState {
         );
         let fired = bolts.len();
         if fired > 0 {
+            let muzzles: Vec<Vec2> = bolts
+                .iter()
+                .map(|b| Vec2::new(b.bounds.center().x, b.bounds.top()))
+                .collect();
             self.lasers.extend(bolts);
             self.lasers_fired = self.lasers_fired.saturating_add(fired as u32);
             self.laser_cooldown = self.module_effects.laser_cooldown_for_stacks(stacks);
+            self.effects.on_laser_fired(&muzzles);
         }
         fired
     }
@@ -784,6 +807,7 @@ impl GameState {
                     self.pause();
                     return;
                 }
+                self.effects.tick(dt);
                 self.update_paddle_and_attached_balls(dt, input);
                 if input.launch_or_fire && self.launch_attached_balls() > 0 {
                     self.transition_phase(GamePhase::Playing, TransitionReason::LaunchBall);
@@ -794,6 +818,7 @@ impl GameState {
                     self.pause();
                     return;
                 }
+                self.effects.tick(dt);
                 self.active_modules.tick(dt);
                 self.sync_module_modifiers();
                 if self.active_modules.is_active(PowerUpKind::LaserExt) {
@@ -832,6 +857,7 @@ impl GameState {
             }
             GamePhase::SectorClear => {
                 self.paddle.velocity_x = 0.0;
+                self.effects.tick(dt);
                 if input.restart_pressed {
                     self.restart_game();
                     return;
@@ -853,6 +879,7 @@ impl GameState {
             }
             GamePhase::GameOver => {
                 self.paddle.velocity_x = 0.0;
+                self.effects.tick(dt);
                 if input.restart_pressed {
                     self.restart_game();
                 } else if input.return_to_title_pressed || input.pause_pressed {
@@ -890,12 +917,27 @@ impl GameState {
         for collected in &events.collected {
             self.on_powerup_collected(*collected);
         }
+        if !self.falling_powerups.is_empty() {
+            let pickup_samples: Vec<(Vec2, crate::levels::Rgba)> = self
+                .falling_powerups
+                .iter()
+                .map(|p| (p.position, p.kind.visual().highlight))
+                .collect();
+            self.effects
+                .emit_falling_pickup_ambient(&pickup_samples, dt);
+        }
         self.last_powerup_events = events;
     }
 
     /// Dispatch hook invoked whenever the paddle collects a falling power-up.
     fn on_powerup_collected(&mut self, collected: CollectedPowerUp) {
         let outcome = self.apply_powerup(collected.kind);
+        self.effects.on_powerup_collected(
+            collected.kind,
+            collected.position,
+            &outcome,
+            &self.playfield,
+        );
         self.last_module_outcomes.push(outcome);
     }
 
@@ -910,8 +952,28 @@ impl GameState {
 
     fn update_lasers(&mut self, dt: f32) {
         let events = step_lasers_with_bricks(&mut self.lasers, dt, &self.playfield, &mut self.bricks);
+        let destroyed_count = events
+            .brick_hits
+            .iter()
+            .filter(|h| h.outcome.is_destroyed())
+            .count();
         for hit in &events.brick_hits {
-            self.score.record_brick_outcome(hit.brick_kind, hit.outcome);
+            let award = self.score.record_brick_outcome(hit.brick_kind, hit.outcome);
+            if let Some(brick) = self.bricks.get(hit.brick_index).copied() {
+                let contact = Vec2::new(brick.bounds.center().x, brick.bounds.bottom());
+                self.effects.on_brick_impact(
+                    hit.brick_kind,
+                    brick.bounds,
+                    contact,
+                    Vec2::new(0.0, 1.0),
+                    hit.outcome.is_destroyed(),
+                    award,
+                    self.score.combo_multiplier,
+                    &self.playfield,
+                    true,
+                    destroyed_count >= 2,
+                );
+            }
             if hit.outcome.is_destroyed() {
                 self.try_spawn_powerup_for_brick(hit.brick_index);
             }
@@ -924,11 +986,12 @@ impl GameState {
     }
 
     fn update_free_balls(&mut self, dt: f32) {
-        let mut missed_indices = Vec::new();
+        let mut missed_balls: Vec<(usize, f32)> = Vec::new();
         for (idx, ball) in self.balls.iter_mut().enumerate() {
             if ball.attached_to_paddle {
                 continue;
             }
+            let prev_pos = ball.position;
             let events = ball.step_with_bricks(
                 dt,
                 &self.playfield,
@@ -936,17 +999,74 @@ impl GameState {
                 &mut self.bricks,
                 &self.ball_physics,
             );
+            let mut bounce_points: Vec<Vec2> = Vec::new();
+            let mut had_impact = false;
+
+            if events.hit_left_wall {
+                let pt = Vec2::new(self.playfield.left(), ball.position.y);
+                bounce_points.push(Vec2::new(self.playfield.left() + ball.radius, ball.position.y));
+                self.effects.on_wall_bounce(pt, Vec2::new(1.0, 0.0));
+                had_impact = true;
+            }
+            if events.hit_right_wall {
+                let pt = Vec2::new(self.playfield.right(), ball.position.y);
+                bounce_points.push(Vec2::new(
+                    self.playfield.right() - ball.radius,
+                    ball.position.y,
+                ));
+                self.effects.on_wall_bounce(pt, Vec2::new(-1.0, 0.0));
+                had_impact = true;
+            }
+            if events.hit_top_wall {
+                let pt = Vec2::new(ball.position.x, self.playfield.top());
+                bounce_points.push(Vec2::new(ball.position.x, self.playfield.top() + ball.radius));
+                self.effects.on_wall_bounce(pt, Vec2::new(0.0, 1.0));
+                had_impact = true;
+            }
+
+            let step_destroyed_count = events.brick_hits.iter().filter(|h| h.destroyed).count();
+            let mut brick_hit_iter = events.brick_hits.iter();
             for contact in &events.contact_sequence {
                 match *contact {
                     BallContactEvent::Paddle => {
                         self.score.on_paddle_hit();
+                        let contact_x = ball
+                            .position
+                            .x
+                            .clamp(self.paddle.bounds.left(), self.paddle.bounds.right());
+                        let contact_pt = Vec2::new(contact_x, self.paddle.bounds.top());
+                        bounce_points.push(Vec2::new(
+                            contact_x,
+                            self.paddle.bounds.top() - ball.radius,
+                        ));
+                        self.effects.on_paddle_bounce(contact_pt, ball.velocity);
+                        had_impact = true;
                     }
                     BallContactEvent::Brick {
                         brick_index,
                         destroyed,
                     } => {
+                        let detailed_hit = brick_hit_iter.next().copied();
                         if let Some(brick) = self.bricks.get(brick_index).copied() {
-                            self.score.record_brick_hit(brick.kind, destroyed);
+                            let award = self.score.record_brick_hit(brick.kind, destroyed);
+                            let (contact_pt, normal) = detailed_hit.map_or_else(
+                                || (brick.bounds.center(), Vec2::new(0.0, 1.0)),
+                                |h| (h.contact_point, h.hit.normal),
+                            );
+                            bounce_points.push(contact_pt + normal * (ball.radius * 0.6));
+                            self.effects.on_brick_impact(
+                                brick.kind,
+                                brick.bounds,
+                                contact_pt,
+                                normal,
+                                destroyed,
+                                award,
+                                self.score.combo_multiplier,
+                                &self.playfield,
+                                false,
+                                step_destroyed_count >= 2,
+                            );
+                            had_impact = true;
                             if destroyed
                                 && let Some(pickup) = try_spawn_powerup_from_brick(
                                     brick.kind,
@@ -964,8 +1084,18 @@ impl GameState {
                     }
                 }
             }
+
+            self.effects.record_ball_motion(
+                prev_pos,
+                ball.position,
+                ball.radius,
+                dt,
+                &bounce_points,
+                had_impact,
+            );
+
             if events.entered_miss_zone {
-                missed_indices.push(idx);
+                missed_balls.push((idx, ball.position.x));
             }
         }
 
@@ -974,9 +1104,12 @@ impl GameState {
             return;
         }
 
-        if !missed_indices.is_empty() {
-            for idx in missed_indices.into_iter().rev() {
+        if !missed_balls.is_empty() {
+            let will_lose_life = missed_balls.len() >= self.balls.len();
+            for &(idx, miss_x) in missed_balls.iter().rev() {
                 self.balls.remove(idx);
+                self.effects
+                    .on_ball_missed(miss_x, &self.playfield, will_lose_life);
             }
             if self.balls.is_empty() {
                 self.handle_ball_loss();
@@ -1005,6 +1138,7 @@ impl GameState {
             self.sector = sector;
             self.sector_clear = None;
             self.reset_playfield_entities();
+            self.effects.clear_all();
         }
     }
 
@@ -1026,6 +1160,7 @@ impl GameState {
         self.active_modules.clear();
         self.score.reset_combo();
         self.score.set_bonus_multiplier(MIN_COMBO_MULTIPLIER);
+        self.effects.clear_ball_trails();
     }
 
     fn trigger_game_over(&mut self) {
@@ -1037,6 +1172,7 @@ impl GameState {
         self.last_laser_events.clear();
         self.last_module_outcomes.clear();
         self.active_modules.clear();
+        self.effects.clear_ball_trails();
         self.score.set_bonus_multiplier(MIN_COMBO_MULTIPLIER);
         self.paddle
             .set_width_clamped(self.paddle.base_width, &self.playfield);

@@ -1,8 +1,15 @@
 //! Macroquad 2D primitive rendering for the playfield, entities, HUD, and screen overlays.
 
+pub mod effects;
 pub mod hud;
 pub mod overlays;
 pub mod playfield;
+
+pub use effects::{
+    TrailSegmentVisual, ball_trail_ribbon_segments, debris_chunk_polygon, pickup_trail_rect,
+    render_ball_trails, render_debris, render_floating_popups, render_impact_flashes,
+    render_pickup_trails, render_sparks, spark_streak_segment, star_sparkle_vertices,
+};
 
 pub use hud::{
     ActiveModulesHudData, BoostBadgeLayout, ComboHudLayout, HUD_COMBO_BOX_HEIGHT,
@@ -35,6 +42,7 @@ pub use playfield::{
 use macroquad::prelude::*;
 
 use crate::game::{GameState, VirtualViewport};
+use crate::physics::Vec2 as SimVec2;
 
 const LETTERBOX_COLOR: Color = Color::new(0.02, 0.02, 0.03, 1.0);
 const BG_COLOR: Color = Color::new(0.08, 0.09, 0.11, 1.0);
@@ -45,12 +53,35 @@ const BG_COLOR: Color = Color::new(0.08, 0.09, 0.11, 1.0);
 /// Uses full-window projection (`viewport: None`) so HiDPI scaling across Linux,
 /// Windows, and macOS matches Macroquad's logical coordinate system identically.
 pub fn create_virtual_camera(viewport: &VirtualViewport) -> Camera2D {
+    create_virtual_camera_with_offset(viewport, SimVec2::ZERO)
+}
+
+/// Builds a virtual 16:9 `Camera2D` shifted by `shake_offset` (in canonical virtual units)
+/// for subtle damped screen shake on the playfield without distorting aspect ratio or HiDPI scale.
+pub fn create_virtual_camera_with_offset(
+    viewport: &VirtualViewport,
+    shake_offset: SimVec2,
+) -> Camera2D {
     if !viewport.is_valid() {
         return Camera2D::default();
     }
 
+    let offset_x = if shake_offset.x.is_finite() {
+        shake_offset.x
+    } else {
+        0.0
+    };
+    let offset_y = if shake_offset.y.is_finite() {
+        shake_offset.y
+    } else {
+        0.0
+    };
+
     Camera2D {
-        target: vec2(viewport.virtual_width * 0.5, viewport.virtual_height * 0.5),
+        target: vec2(
+            viewport.virtual_width * 0.5 - offset_x,
+            viewport.virtual_height * 0.5 - offset_y,
+        ),
         zoom: vec2(
             2.0 * viewport.scale / viewport.window_width,
             2.0 * viewport.scale / viewport.window_height,
@@ -71,13 +102,23 @@ pub fn render_frame(state: &GameState, viewport: &VirtualViewport) {
         return;
     }
 
-    let camera = create_virtual_camera(viewport);
-    set_camera(&camera);
+    let steady_camera = create_virtual_camera(viewport);
+    set_camera(&steady_camera);
 
-    // Fill the active 16:9 virtual canvas background.
+    // Fill the active 16:9 virtual canvas background cleanly before playfield shake.
     draw_rectangle(0.0, 0.0, viewport.virtual_width, viewport.virtual_height, BG_COLOR);
 
-    playfield::render_playfield_scene(state);
+    // Apply subtle screen shake to the playfield scene while keeping the HUD and overlays crisp.
+    let shake_offset = state.effects.camera_shake_offset();
+    if shake_offset.length_squared() > f32::EPSILON {
+        let shaken_camera = create_virtual_camera_with_offset(viewport, shake_offset);
+        set_camera(&shaken_camera);
+        playfield::render_playfield_scene(state);
+        set_camera(&steady_camera);
+    } else {
+        playfield::render_playfield_scene(state);
+    }
+
     hud::render_hud(state);
     overlays::render_overlay(state);
 
@@ -172,5 +213,101 @@ mod tests {
         let camera = create_virtual_camera(&minimized);
         assert!(camera.zoom.x.is_finite() && camera.zoom.y.is_finite());
         assert!(camera.target.x.is_finite() && camera.target.y.is_finite());
+    }
+
+    #[test]
+    fn shaken_virtual_camera_shifts_projection_precisely_and_sanitizes_nan() {
+        let vp = VirtualViewport::fit(1600.0, 1200.0);
+        let probe = SimVec2::new(640.0, 360.0);
+        let shake = SimVec2::new(4.0, -3.0);
+
+        let steady_cam = create_virtual_camera(&vp);
+        let shaken_cam = create_virtual_camera_with_offset(&vp, shake);
+        let steady_screen = project_virtual_to_screen(&steady_cam, &vp, probe);
+        let shaken_screen = project_virtual_to_screen(&shaken_cam, &vp, probe);
+
+        assert!((shaken_screen.x - (steady_screen.x + shake.x * vp.scale)).abs() < 1e-3);
+        assert!((shaken_screen.y - (steady_screen.y + shake.y * vp.scale)).abs() < 1e-3);
+
+        let nan_cam = create_virtual_camera_with_offset(&vp, SimVec2::new(f32::NAN, f32::INFINITY));
+        assert_eq!(nan_cam.target, steady_cam.target);
+    }
+
+    #[test]
+    fn effects_render_geometry_helpers_produce_valid_finite_shapes() {
+        use crate::game::{DebrisParticle, ImpactEffects, SparkKind, SparkParticle};
+        use crate::levels::Rgba;
+        use crate::powerups::{FallingPowerUp, PowerUpKind};
+
+        let chunk = DebrisParticle {
+            position: SimVec2::new(420.0, 260.0),
+            velocity: SimVec2::new(80.0, -60.0),
+            gravity: 500.0,
+            rotation: 0.75,
+            angular_velocity: 4.0,
+            size: SimVec2::new(7.0, 5.0),
+            shape_variant: 2,
+            fill: Rgba::rgb(0.75, 0.37, 0.23),
+            highlight: Rgba::rgb(0.86, 0.50, 0.34),
+            border: Rgba::rgb(0.14, 0.11, 0.10),
+            age: 0.1,
+            lifetime: 0.8,
+        };
+        let poly = debris_chunk_polygon(&chunk);
+        for v in poly {
+            assert!(v.is_finite());
+            assert!((v - chunk.position).length() <= 14.0);
+        }
+
+        let spark = SparkParticle {
+            kind: SparkKind::Streak,
+            position: SimVec2::new(500.0, 300.0),
+            prev_position: SimVec2::new(495.0, 304.0),
+            velocity: SimVec2::new(240.0, -180.0),
+            drag: 3.0,
+            gravity: 160.0,
+            size: 2.2,
+            rotation: 0.0,
+            core_color: Rgba::rgb(1.0, 0.96, 0.80),
+            glow_color: Rgba::rgb(0.99, 0.64, 0.18),
+            age: 0.05,
+            lifetime: 0.30,
+        };
+        let (tail, head) = spark_streak_segment(&spark);
+        assert!(tail.is_finite() && head.is_finite());
+        assert_eq!(head, spark.position);
+        assert!((head - tail).length() >= 4.0);
+
+        let star = star_sparkle_vertices(SimVec2::new(300.0, 200.0), 5.0, 0.3);
+        for (i, v) in star.iter().enumerate() {
+            let d = (*v - SimVec2::new(300.0, 200.0)).length();
+            if i % 2 == 0 {
+                assert!((d - 5.0).abs() < 1e-4);
+            } else {
+                assert!((d - 1.5).abs() < 1e-4);
+            }
+        }
+
+        let mut fx = ImpactEffects::new();
+        let mut p = SimVec2::new(400.0, 500.0);
+        for _ in 0..5 {
+            fx.tick(1.0 / 60.0);
+            let next = p + SimVec2::new(8.0, -12.0);
+            fx.record_ball_motion(p, next, 11.0, 1.0 / 60.0, &[], false);
+            p = next;
+        }
+        let segments = ball_trail_ribbon_segments(&fx.ball_trails[0]);
+        assert!(segments.len() >= 4);
+        assert!(segments.last().unwrap().outer_width >= segments.first().unwrap().outer_width);
+
+        let pickup = FallingPowerUp::new(
+            PowerUpKind::BonusScore,
+            SimVec2::new(450.0, 320.0),
+            SimVec2::new(0.0, 145.0),
+            SimVec2::new(28.0, 28.0),
+        );
+        let wake = pickup_trail_rect(&pickup).expect("falling pickup should emit a vertical wake");
+        assert!(wake.bottom() >= pickup.bounds().top());
+        assert!(wake.top() < pickup.bounds().top());
     }
 }

@@ -508,8 +508,11 @@ pub fn compute_laser_visual_layout(bolt: &LaserBolt) -> LaserVisualLayout {
     }
 }
 
+use crate::render::effects;
+
 /// Renders the entire playfield scene (grid, walls, miss zone, staggered bricks, falling pickup
-/// icons, laser bolts, paddle, and balls) using Macroquad 2D primitives.
+/// trails & icons, laser bolts, paddle, ball glow trails, balls, impact flashes, brick debris,
+/// sparks, and floating popups) using Macroquad 2D primitives.
 pub fn render_playfield_scene(state: &GameState) {
     render_playfield_backdrop_and_grid(&state.playfield);
     render_playfield_walls(&state.playfield);
@@ -518,6 +521,7 @@ pub fn render_playfield_scene(state: &GameState) {
         draw_brick(brick);
     }
 
+    effects::render_pickup_trails(&state.falling_powerups);
     for pickup in &state.falling_powerups {
         draw_falling_powerup(pickup);
     }
@@ -528,6 +532,9 @@ pub fn render_playfield_scene(state: &GameState) {
 
     draw_paddle(state);
 
+    // Ball glow trails sit cleanly between the paddle top and the metallic ball sphere.
+    effects::render_ball_trails(&state.effects);
+
     let show_serve_guide = state.phase == GamePhase::Serving;
     for ball in &state.balls {
         if show_serve_guide && ball.attached_to_paddle {
@@ -535,6 +542,12 @@ pub fn render_playfield_scene(state: &GameState) {
         }
         draw_ball(ball);
     }
+
+    // Foreground impact feedback layers: radial flashes, brick debris chunks, glowing sparks, and popups.
+    effects::render_impact_flashes(&state.effects);
+    effects::render_debris(&state.effects);
+    effects::render_sparks(&state.effects);
+    effects::render_floating_popups(&state.effects);
 }
 
 fn to_mq_color(rgba: Rgba) -> Color {

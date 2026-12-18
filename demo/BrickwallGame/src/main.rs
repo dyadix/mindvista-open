@@ -181,7 +181,11 @@ async fn main() {
 
     let high_score_store = HighScoreStore::default_desktop();
     let mut state = GameState::with_high_score(high_score_store.load_or_default());
-    state.seed_powerup_rng(session_drop_rng_seed());
+    let session_seed = session_drop_rng_seed();
+    state.seed_powerup_rng(session_seed);
+    state
+        .effects
+        .seed_rng(session_seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let mut timestep = FixedTimestep::default();
     let mut input_latch = InputLatch::default();
     let mut pointer_tracker = DesktopPointerTracker::default();
